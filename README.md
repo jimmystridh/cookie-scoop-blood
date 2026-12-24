@@ -8,6 +8,7 @@ It reads Chrome, Edge, Firefox and Safari, and 24 more Chromium browsers and cha
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
+blood pkg fetch
 blood test
 blood build cookie_scoop.main -o cookie-scoop
 ./cookie-scoop --url github.com --browsers firefox            # JSON
