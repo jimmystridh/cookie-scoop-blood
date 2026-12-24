@@ -1,0 +1,3 @@
+* text=auto eol=lf
+fixtures/chromium-*/** -text
+fixtures/firefox-*/** -text

@@ -1,0 +1,154 @@
+namespace cookie_scoop
+
+/// Firefox's session file, which holds the session cookies it never writes to its database.
+///
+/// Only the first file that exists counts. A damaged current file must not bring back the older
+/// cookies of its backup.
+priv const RECOVERY_FILES: [str; 3] = [
+    "sessionstore-backups/recovery.jsonlz4",
+    "sessionstore.jsonlz4",
+    "sessionstore-backups/recovery.baklz4",
+]
+priv const MAX_RECOVERY_LEN: u64 = 67_108_864
+priv const MOZ_LZ4_MAGIC: str = "mozLz40\0"
+
+@derive(Eq)
+priv enum RecoveryProblem {
+    Unreadable(str)
+    TooLarge
+    Malformed
+}
+
+/// The wanted session cookies that `stored` does not already have. A damaged file is a warning.
+priv fn recovered_cookies(directory: str, units: i64, source: Source, filter: Filter, stored: Set<GeckoIdentity>, label: str) -> Extraction
+    needs { std.sys.Fs } {
+    let .Some(path) = recovery_file(directory) else { return Extraction {} }
+    let session = read_recovery(path) catch {
+        RecoveryProblem.Unreadable(reason) => return recovery_warning(label, reason),
+        RecoveryProblem.TooLarge => return recovery_warning(label, "the session file is too large"),
+        RecoveryProblem.Malformed => return recovery_warning(label, "the session file is malformed"),
+    }
+    let known = stored.clone()
+    let cookies: Vec<Cookie> = []
+    let .Some(entries) = session.get_view("cookies") else { return Extraction {} }
+    for i in 0..entries.len() {
+        let .Some(entry) = entries.at_view(i) else { continue }
+        let .Some(found) = recovered_cookie(entry, units, source) else { continue }
+        let host = found.host.clone()
+        if !in_scope(filter.scope, host, !host.starts_with(".")) { continue }
+        let identity = GeckoIdentity { host, name: found.cookie.name.clone(), path: found.stored_path.clone() }
+        if !known.insert(move identity) { continue }
+        if !wants_name(filter, found.cookie.name) || !is_unexpired(filter, found.expiry, units) { continue }
+        cookies.push(found.cookie.clone())
+    }
+    Extraction { cookies }
+}
+
+priv fn recovery_warning(label: str, reason: str) -> Extraction {
+    Extraction { warnings: ["Failed reading $label session cookies: $reason"] }
+}
+
+priv fn recovery_file(directory: str) -> Option<str> needs { std.sys.Fs } {
+    for name in RECOVERY_FILES {
+        let path = std.path.join(directory, name)
+        let missing = match (try stat_of(path)) {
+            .Err(e) => e.kind is .NotFound | .NotDir,
+            .Ok(_) => false,
+        }
+        if !missing { return .Some(path) }
+    }
+    .None
+}
+
+priv fn read_recovery(path: str) -> std.json.Value needs { std.sys.Fs } fails { RecoveryProblem } {
+    let stat = stat_of(path) catch { std.sys.IoError { kind, .. } => fail .Unreadable(kind.message()) }
+    if !(stat.kind is .File) { fail .Malformed }
+    if stat.len > MAX_RECOVERY_LEN { fail .TooLarge }
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail .Unreadable(kind.message()) }
+    parse_recovery(bytes)?
+}
+
+/// Unpacks a `mozLz4` file: a magic, the unpacked length, then one LZ4 block.
+priv fn parse_recovery(bytes: [u8]) -> std.json.Value fails { RecoveryProblem } {
+    let reader = std.bytes.Reader.new(bytes)
+    let magic = reader.take(MOZ_LZ4_MAGIC.len()) ?? []
+    if magic != std.bytes.of_str(MOZ_LZ4_MAGIC)[..] { fail .Malformed }
+    let len = (reader.u32_le() ?? 0).to_u64()
+    if len > MAX_RECOVERY_LEN { fail .TooLarge }
+    if len == 0 { fail .Malformed }
+    let json = lz4.decompress_block(bytes[reader.pos()..], len) catch { _ => fail .Malformed }
+    if json.len() != len { fail .Malformed }
+    std.json.Value.parse_bytes(json) catch { std.json.Bad { .. } => fail .Malformed }
+}
+
+priv struct Recovered {
+    cookie: Cookie
+    host: str
+    stored_path: str
+    /// When it stops being valid, in the units of the profile's database. Zero when it does not.
+    expiry: i64
+}
+
+/// The session cookie in one entry. An entry of a container, a partition or an unknown kind is
+/// left out, because the result could not say so.
+priv fn recovered_cookie(entry: std.json.Value, units: i64, source: Source) -> Option<Recovered> {
+    if !is_ordinary(entry) { return .None }
+    let host = entry.get_view("host")?.as_str()?
+    if host.is_empty() { return .None }
+    let value = entry.get_view("value")?.as_str()?
+    let name = optional_text(entry, "name")?
+    let path = optional_text(entry, "path")?
+    let expiry: i64 = 0
+    if entry.get_view("expiry") is .Some(at) { expiry = whole_expiry(at.as_f64()?) }
+    let policy: i64 = 0
+    if entry.get_view("sameSite") is .Some(stored) { policy = stored.as_i64()? }
+    let same_site = gecko_same_site(.Some(policy))
+    if same_site is .None && policy != GECKO_UNSET_SAME_SITE { return .None }
+    let cookie = Cookie {
+        name,
+        value,
+        domain: .Some(bare_domain(host)),
+        host_only: .Some(!host.starts_with(".")),
+        path: .Some(if path.is_empty() { "/" } else { path.clone() }),
+        secure: .Some(flag(entry, "secure")),
+        http_only: .Some(flag(entry, "httponly")),
+        same_site,
+        source: .Some(source.clone()),
+    }
+    .Some(Recovered { cookie, host, stored_path: path, expiry })
+}
+
+priv const MAX_EXACT_F64: f64 = 9_007_199_254_740_992.0
+
+/// A recorded expiry of zero or less is in the past, unlike the zero of the database.
+priv fn whole_expiry(at: f64) -> i64 {
+    if !(at >= 1.0) { return -1 }
+    if at > MAX_EXACT_F64 { MAX_EXACT_F64.to_i64() } else { at.to_i64() }
+}
+
+/// The text of a field that may be missing. `.None` when it is there and not text.
+priv fn optional_text(entry: std.json.Value, name: str) -> Option<str> {
+    match entry.get_view(name) {
+        .Some(field) => field.as_str(),
+        .None => .Some(""),
+    }
+}
+
+priv fn flag(entry: std.json.Value, name: str) -> bool {
+    if entry.get_view(name) is .Some(field) { field.as_bool() ?? false } else { false }
+}
+
+priv fn is_ordinary(entry: std.json.Value) -> bool {
+    if entry.get_view("isPartitioned") is .Some(field) && field.as_bool() != .Some(false) { return false }
+    let .Some(attributes) = entry.get_view("originAttributes") else { return true }
+    let .Object { keys, values } = attributes else { return false }
+    for i in 0..keys.len() {
+        let harmless = match keys[i] {
+            "userContextId" | "privateBrowsingId" => values[i].as_f64() == .Some(0.0),
+            "firstPartyDomain" | "partitionKey" | "geckoViewSessionContextId" => values[i].as_str() == .Some(""),
+            _ => false,
+        }
+        if !harmless { return false }
+    }
+    true
+}

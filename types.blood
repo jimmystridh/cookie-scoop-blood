@@ -1,0 +1,170 @@
+namespace cookie_scoop
+
+/// A family of browsers. [[ChromiumBrowser]] and [[FirefoxBuild]] name one member of a family.
+@derive(Copy, Eq, std.Json)
+pub enum Browser {
+    @std.Json(rename: "chrome")
+    Chrome
+    @std.Json(rename: "edge")
+    Edge
+    @std.Json(rename: "firefox")
+    Firefox
+    @std.Json(rename: "safari")
+    Safari
+}
+
+/// The browser called `text`, whatever its case and surrounding space.
+pub fn Browser.parse(text: str) -> Option<Browser> {
+    match std.text.ascii_lower_str(text.trim()) {
+        "chrome" => .Some(.Chrome),
+        "edge" => .Some(.Edge),
+        "firefox" => .Some(.Firefox),
+        "safari" => .Some(.Safari),
+        _ => .None,
+    }
+}
+
+/// Which installed profiles of a browser to read.
+@derive(Eq)
+pub enum Profiles {
+    /// The profile the browser opens by default.
+    Default
+    /// Profiles by directory name, display name, directory path or database path.
+    Selected(Vec<str>)
+    /// Every profile found on disk.
+    All
+}
+
+/// Whether to read every browser, or stop at the first one that has cookies.
+@derive(Copy, Eq)
+pub enum Mode {
+    Merge
+    First
+}
+
+/// The mode called `text`, whatever its case and surrounding space.
+pub fn Mode.parse(text: str) -> Option<Mode> {
+    match std.text.ascii_lower_str(text.trim()) {
+        "merge" => .Some(.Merge),
+        "first" => .Some(.First),
+        _ => .None,
+    }
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum SameSite {
+    Strict
+    Lax
+    None
+}
+
+/// Where a cookie was read.
+@derive(Eq, std.Json)
+pub struct Source {
+    pub browser: Browser
+    @std.Json(omit_empty: true)
+    pub profile: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub origin: Option<str> = .None
+    /// The database path. Set only when several profiles were asked for.
+    @std.Json(rename: "storeId", omit_empty: true)
+    pub store_id: Option<str> = .None
+}
+
+/// A cookie. Its value is a credential: do not log it.
+@derive(Eq, std.Json)
+pub struct Cookie {
+    pub name: str
+    pub value: str
+    /// The domain without a leading dot. `host_only` says whether subdomains get the cookie too.
+    @std.Json(omit_empty: true)
+    pub domain: Option<str> = .None
+    @std.Json(rename: "hostOnly", omit_empty: true)
+    pub host_only: Option<bool> = .None
+    @std.Json(omit_empty: true)
+    pub path: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub url: Option<str> = .None
+    /// Unix seconds. A session cookie has none.
+    @std.Json(omit_empty: true)
+    pub expires: Option<i64> = .None
+    @std.Json(omit_empty: true)
+    pub secure: Option<bool> = .None
+    @std.Json(rename: "httpOnly", omit_empty: true)
+    pub http_only: Option<bool> = .None
+    @std.Json(rename: "sameSite", omit_empty: true)
+    pub same_site: Option<SameSite> = .None
+    @std.Json(omit_empty: true)
+    pub source: Option<Source> = .None
+}
+
+/// Cookies, and what could not be read. Warnings never hold a cookie value.
+@derive(Eq, std.Json)
+pub struct Extraction {
+    pub cookies: Vec<Cookie> = []
+    pub warnings: Vec<str> = []
+}
+
+/// What to read. `Options {}` reads the default profiles of Chrome, Safari and Firefox.
+pub struct Options {
+    /// Only cookies with these names. Empty means every name.
+    pub names: Vec<str> = []
+    /// Browsers in order of preference. Empty means `SWEET_COOKIE_BROWSERS`, then the default order.
+    pub browsers: Vec<Browser> = []
+    /// `.None` means `SWEET_COOKIE_MODE`, then `.Merge`.
+    pub mode: Option<Mode> = .None
+    /// Reads this browser in place of Chrome.
+    pub chromium: Option<ChromiumBrowser> = .None
+    /// Reads only this Firefox build. `.None` reads whichever is installed.
+    pub firefox: Option<FirefoxBuild> = .None
+    /// The profile Chrome and Edge fall back to when their own selection is `.Default`.
+    pub profile: Option<str> = .None
+    pub chrome_profiles: Profiles = .Default
+    pub edge_profiles: Profiles = .Default
+    pub firefox_profiles: Profiles = .Default
+    /// Safari's profiles by name, or `Cookies.binarycookies` files by path.
+    pub safari_profiles: Profiles = .Default
+    pub include_expired: bool = false
+    /// The limit for each keychain or keyring command.
+    pub timeout_ms: Option<u64> = .None
+    pub inline_json: Option<str> = .None
+    pub inline_base64: Option<str> = .None
+    pub inline_file: Option<str> = .None
+}
+
+/// Why nothing was read at all. Anything less is a warning in [[Extraction]].
+@derive(Copy, Eq)
+pub enum Error {
+    /// Browser stores are read on macOS and Linux only. Inline cookies work everywhere.
+    UnsupportedPlatform
+    /// The [[SafeStorage]] layer refused to answer for this browser.
+    SafeStorageRefused { browser: ChromiumBrowser, platform: std.os.Os }
+    /// The domain is not a plain host name.
+    InvalidDomain
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .UnsupportedPlatform => "browser cookie stores can be read on macOS and Linux only",
+        .SafeStorageRefused { browser, platform } =>
+            "Safe Storage password resolver failed for ${browser.id()} (${platform_name(platform)}).",
+        .InvalidDomain => "domain must be a hostname, without a URL, port or wildcard",
+    }
+}
+
+priv fn platform_name(platform: std.os.Os) -> str {
+    match platform {
+        .MacOs => "macos",
+        .Linux => "linux",
+        .Windows => "windows",
+        .Wasm => "wasm",
+    }
+}
+
+/// The operating system whose browser stores are read.
+pub service Platform default Platform.Host { fn os() -> std.os.Os; }
+
+pub layer Platform.Host: Platform { fn os() -> std.os.Os { std.os.target() } }
+
+/// Everything a browser read touches outside the program.
+pub bundle Machine = { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Platform, SafeStorage }

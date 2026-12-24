@@ -1,0 +1,173 @@
+namespace cookie_scoop
+
+/// A private copy of a browser's database. The browser may hold the original open and locked, so
+/// it is only ever read as a file, never opened as a database.
+priv linear struct Snapshot {
+    directory: std.r#test.TempDir
+    path: str
+}
+
+/// Copies the database and the write-ahead log that may hold its newest rows.
+///
+/// The `-shm` index is left out: it is rebuilt from the log, and a copy taken a moment apart from
+/// the log could describe a different one. A linked database is followed, since its log lies beside
+/// the file itself.
+priv fn take_snapshot(database: str) -> Snapshot needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let directory = std.r#test.TempDir.with_prefix("cookie-scoop-")?
+    let path = std.path.join(directory.path(), "snapshot.sqlite")
+    copy_with_log(canonical(database), path) catch {
+        std.sys.IoError { kind, path: at } => {
+            std.r#test.TempDir.close_quiet(move directory)
+            fail std.sys.IoError { kind, path: at }
+        }
+    }
+    Snapshot { directory: move directory, path }
+}
+
+priv fn copy_with_log(database: str, copy: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.copy_file_with(database, copy, std.sys.CopyOptions {})?
+    let log = "$database-wal"
+    if std.sys.Fs.exists(log)? {
+        let _ = std.sys.Fs.copy_file_with(log, "$copy-wal", std.sys.CopyOptions {})?
+    }
+}
+
+priv fn drop_snapshot(move snapshot: Snapshot) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let Snapshot { directory, .. } = move snapshot
+    std.r#test.TempDir.close(move directory)?
+}
+
+/// Where a browser keeps the version of its database layout.
+@derive(Copy, Eq)
+priv enum Versioning {
+    /// The `version` row of Chromium's `meta` table. A database without that table counts as zero.
+    MetaTable
+    /// Firefox's `PRAGMA user_version`.
+    UserVersion
+}
+
+priv struct TableRead {
+    rows: bsqlite.RowSet
+    version: i64
+}
+
+/// Runs `select` on a snapshot of `database`. The failure is its text, which holds no row data.
+priv fn read_table(database: str, select: str, versioning: Versioning) -> TableRead
+    needs { std.sys.Fs, std.sys.Env } fails { ReadProblem } {
+    let snapshot = take_snapshot(database) catch {
+        std.sys.IoError { kind, .. } => fail ReadProblem { text: "could not copy the database: ${kind.message()}" }
+    }
+    let read = try query_snapshot(snapshot.path, select, versioning)
+    drop_snapshot(move snapshot) catch {
+        std.sys.IoError { kind, .. } =>
+            fail ReadProblem { text: "could not remove the temporary copy: ${kind.message()}" }
+    }
+    match read {
+        .Ok(found) => found,
+        .Err(e) => fail ReadProblem { text: database_problem(e) },
+    }
+}
+
+priv fn query_snapshot(path: str, select: str, versioning: Versioning) -> TableRead
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let version = match versioning {
+        .MetaTable => meta_version(mut db)?,
+        .UserVersion => user_version(mut db)?,
+    }
+    TableRead { rows: db.query(select)?, version }
+}
+
+priv fn meta_version(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query("SELECT value FROM meta WHERE key = 'version'") catch {
+        bsqlite.Error.NotFound => return 0
+        _ => ?
+    }
+    match rows.cell(0, 0) {
+        .Some(value) => whole_number(value) ?? 0,
+        .None => 0,
+    }
+}
+
+priv fn user_version(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let statement = db.prepare("PRAGMA user_version")?
+    let version = try first_whole_number(mut statement, mut db)
+    match move bsqlite.Statement.finish(move statement, mut db) {
+        .Closed => {},
+        .Failed(e) => fail e,
+        .WrongOwner(orphan) => abandon(move orphan),
+    }
+    match version {
+        .Ok(found) => found,
+        .Err(e) => fail e,
+    }
+}
+
+/// Drops a statement no open database owns. `finish` never answers that for its own database.
+priv fn abandon(move orphan: bsqlite.Statement) {
+    match move bsqlite.Statement.release_closed(move orphan) {
+        .None => {},
+        .Some(owned) => abandon(move owned),
+    }
+}
+
+priv fn first_whole_number(mut statement: bsqlite.Statement, mut db: bsqlite.Database) -> i64
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !(statement.step(mut db)? is .Row) { return 0 }
+    whole_number(statement.column(0)?) ?? 0
+}
+
+@derive(Eq)
+priv struct ReadProblem { text: str }
+
+priv fn database_problem(e: bsqlite.Error) -> str {
+    match e {
+        .Io => "disk I/O error",
+        .Truncated | .Corrupt => "database disk image is malformed",
+        .InvalidHeader => "file is not a database",
+        .Unsupported => "unsupported database feature",
+        .NotFound => "no such table or column",
+        .Busy => "database is locked",
+        .ResourceLimit => "database is too large",
+        _ => "database error",
+    }
+}
+
+/// The integer in a cell. Text counts when it starts with digits, as old profiles store some so.
+priv fn whole_number(value: bsqlite.OwnedVal) -> Option<i64> {
+    match value {
+        .Int(n) => .Some(n),
+        .Real(x) => .Some(x.to_i64()),
+        .Text(_) => (try std.num.parse_i64((value.as_str() ?? "").trim())).ok(),
+        _ => .None,
+    }
+}
+
+/// The value of `column` in `row`, by column name. `.None` when the table has no such column.
+priv fn cell_named(rows: bsqlite.RowSet, row: u64, column: str) -> Option<view bsqlite.OwnedVal> {
+    let index = column_index(rows, column)?
+    rows.cell(row, index)
+}
+
+priv fn column_index(rows: bsqlite.RowSet, column: str) -> Option<u64> {
+    for i in 0..rows.columns.len() {
+        if rows.columns[i].name == column { return .Some(i) }
+    }
+    .None
+}
+
+priv fn text_at(rows: bsqlite.RowSet, row: u64, column: str) -> Option<str> {
+    if cell_named(rows, row, column) is .Some(cell) { cell.as_str() } else { .None }
+}
+
+priv fn number_at(rows: bsqlite.RowSet, row: u64, column: str) -> Option<i64> {
+    if cell_named(rows, row, column) is .Some(cell) { whole_number(cell) } else { .None }
+}
+
+priv fn missing_column(rows: bsqlite.RowSet, columns: [str]) -> Option<str> {
+    for column in columns {
+        if column_index(rows, column) is .None { return .Some(column.clone()) }
+    }
+    .None
+}

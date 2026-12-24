@@ -1,0 +1,198 @@
+/// `cookie-scoop`: prints the browser cookies for a URL or a domain.
+namespace cookie_scoop
+
+@derive(cli.Command)
+@cli.Command(name: "cookie-scoop", about: "Print browser cookies as JSON or as a Cookie header", version: "0.2.0")
+priv struct Args {
+    @cli.Command(value_name: "URL", conflicts: "domain", help: "print the cookies a browser would send to URL; a bare host means https")
+    url: Option<str>
+    @cli.Command(value_name: "URL", delimiter: ",", conflicts: "domain", help: "more URLs, separated by commas")
+    origins: Vec<str>
+    @cli.Command(value_name: "DOMAIN", help: "print every cookie stored for DOMAIN and the domains below it")
+    domain: Option<str>
+    @cli.Command(value_name: "NAME", delimiter: ",", help: "chrome, edge, firefox or safari, in order of preference")
+    browsers: Vec<str>
+    @cli.Command(value_name: "MODE", help: "merge every browser, or stop at the first with cookies (default: merge)")
+    mode: Option<str>
+    @cli.Command(value_name: "NAME", delimiter: ",", help: "only cookies with these names")
+    names: Vec<str>
+    @cli.Command(value_name: "NAME", help: "read this browser in place of Chrome, such as brave or arc")
+    chromium_browser: Option<str>
+    @cli.Command(value_name: "NAME", help: "read only this Firefox: release, beta, developer, nightly or zen")
+    firefox_build: Option<str>
+    @cli.Command(value_name: "PROFILE", conflicts: "all_profiles", help: "profile name or path for Chrome and Edge")
+    profile: Option<str>
+    @cli.Command(value_name: "PROFILE", conflicts: "all_profiles", help: "Chrome profile name or path; repeatable")
+    chrome_profile: Vec<str>
+    @cli.Command(value_name: "PROFILE", conflicts: "all_profiles", help: "Edge profile name or path; repeatable")
+    edge_profile: Vec<str>
+    @cli.Command(value_name: "PROFILE", conflicts: "all_profiles", help: "Firefox profile name or path; repeatable")
+    firefox_profile: Vec<str>
+    @cli.Command(value_name: "PROFILE", conflicts: "all_profiles", help: "Safari profile name; repeatable")
+    safari_profile: Vec<str>
+    @cli.Command(value_name: "FILE", help: "Cookies.binarycookies file; repeatable")
+    safari_cookies_file: Vec<str>
+    @cli.Command(help: "read every profile")
+    all_profiles: bool
+    @cli.Command(help: "keep cookies that have expired")
+    include_expired: bool
+    @cli.Command(value_name: "MS", help: "limit for each keychain or keyring command (default: 3000)")
+    timeout_ms: Option<u64>
+    @cli.Command(value_name: "JSON", help: "use these cookies instead of a browser's")
+    inline_json: Option<str>
+    @cli.Command(value_name: "BASE64", help: "the same, as base64")
+    inline_base64: Option<str>
+    @cli.Command(value_name: "FILE", help: "the same, from a file")
+    inline_file: Option<str>
+    @cli.Command(help: "print a Cookie header value instead of JSON")
+    header: bool
+    @cli.Command(help: "keep one cookie of each name in the header")
+    dedupe_by_name: bool
+    @cli.Command(value_name: "ORDER", default: "name", help: "order of the header: name or none")
+    sort: str
+    @cli.Command(help: "print warnings to stderr beside the JSON too")
+    debug: bool
+}
+
+priv enum Target {
+    Urls(Vec<str>)
+    Domain(str)
+}
+
+priv struct Request {
+    target: Target
+    options: Options
+    /// `.None` prints JSON.
+    header: Option<HeaderOptions>
+    warns: bool
+}
+
+pub fn main() -> u8 needs { Machine, std.sys.Stdio } { run() }
+
+priv fn run() -> u8 needs { Machine, std.sys.Stdio } {
+    try {
+        let request = request_of(parsed(std.os.args())?)?
+        let found = match (try answer(request)) {
+            .Ok(found) => found,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("cookie-scoop: ${e.message()}")
+                return 1
+            }
+        }
+        if request.warns {
+            for warning in found.warnings { std.sys.Stdio.eprintln("warning: $warning") }
+        }
+        let out = match request.header {
+            .Some(options) => to_cookie_header(found.cookies, options),
+            .None => std.json.encode_pretty(found),
+        }
+        out.push("\n")
+        std.sys.Stdio.write_out(out)?
+        0
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("cookie-scoop: ${kind.message()}"); 1 }
+        usage => cli.report(usage)
+    }
+}
+
+/// The arguments, with a flag after a flag that needs a value refused instead of taken as its value.
+priv fn parsed(args: Vec<str>) -> Args fails { cli.Usage } {
+    let spec = cli.describe<Args>("cookie-scoop")
+    for i in 1..args.len() {
+        let flag = args[i - 1]
+        if args[i].starts_with("-") && cli.next_value_words_bytes(spec, std.bytes.of_str(flag)) > 0 {
+            fail cli.refuse("Missing value for $flag")
+        }
+    }
+    cli.parse<Args>(args.clone())?
+}
+
+priv fn answer(request: Request) -> Extraction needs { Machine } fails { Error } {
+    match request.target {
+        .Urls(urls) => get_cookies(urls, request.options)?,
+        .Domain(domain) => get_cookies_for_domain(domain, request.options)?,
+    }
+}
+
+/// Refuses anything blank or unknown, so that a mistake cannot widen what is read.
+priv fn request_of(args: Args) -> Request fails { cli.Usage } {
+    let browsers: Vec<Browser> = []
+    for name in present("--browsers", args.browsers)? { browsers.push(known("--browsers", name, Browser.parse(name))?) }
+    let mode: Option<Mode> = .None
+    if args.mode is .Some(name) { mode = .Some(known("--mode", name, Mode.parse(name))?) }
+    let chromium: Option<ChromiumBrowser> = .None
+    if args.chromium_browser is .Some(name) {
+        chromium = .Some(known("--chromium-browser", name, ChromiumBrowser.parse(name))?)
+    }
+    let firefox: Option<FirefoxBuild> = .None
+    if args.firefox_build is .Some(name) { firefox = .Some(known("--firefox-build", name, FirefoxBuild.parse(name))?) }
+    if args.timeout_ms == .Some(0) { fail cli.refuse("Invalid --timeout-ms: 0") }
+    if !(args.sort == "name" || args.sort == "none") { fail cli.refuse("Invalid --sort: ${args.sort}") }
+    let safari = present("--safari-profile", args.safari_profile)?
+    for file in present("--safari-cookies-file", args.safari_cookies_file)? { safari.push(file.clone()) }
+    let options = Options {
+        names: present("--names", args.names)?,
+        browsers,
+        mode,
+        chromium,
+        firefox,
+        profile: filled("--profile", args.profile)?,
+        chrome_profiles: chosen_profiles(present("--chrome-profile", args.chrome_profile)?, args.all_profiles),
+        edge_profiles: chosen_profiles(present("--edge-profile", args.edge_profile)?, args.all_profiles),
+        firefox_profiles: chosen_profiles(present("--firefox-profile", args.firefox_profile)?, args.all_profiles),
+        safari_profiles: chosen_profiles(safari, args.all_profiles),
+        include_expired: args.include_expired,
+        timeout_ms: args.timeout_ms,
+        inline_json: filled("--inline-json", args.inline_json)?,
+        inline_base64: filled("--inline-base64", args.inline_base64)?,
+        inline_file: filled("--inline-file", args.inline_file)?,
+    }
+    let header: Option<HeaderOptions> = if args.header {
+        .Some(HeaderOptions { dedupe_by_name: args.dedupe_by_name, keep_order: args.sort == "none" })
+    } else {
+        .None
+    }
+    Request { target: target_of(args)?, options, header, warns: args.debug || args.header }
+}
+
+priv fn target_of(args: Args) -> Target fails { cli.Usage } {
+    if filled("--domain", args.domain)? is .Some(domain) { return .Domain(domain) }
+    let .Some(url) = filled("--url", args.url)? else { fail cli.refuse("Missing --url or --domain") }
+    let urls: Vec<str> = [web_url("--url", url)?]
+    for origin in present("--origins", args.origins)? { urls.push(web_url("--origins", origin)?) }
+    .Urls(urls)
+}
+
+/// `text` as a URL with a host. Without a scheme it is taken for a host.
+priv fn web_url(flag: str, text: str) -> str fails { cli.Usage } {
+    let url = if text.contains("://") { text.clone() } else { "https://$text" }
+    if origins_of([url.clone()]).is_empty() || host_of(url) is .None { fail cli.refuse("Invalid $flag: $text") }
+    url
+}
+
+priv fn present(flag: str, values: [str]) -> Vec<str> fails { cli.Usage } {
+    let kept: Vec<str> = []
+    for value in values {
+        let trimmed = value.trim()
+        if trimmed.is_empty() { fail cli.refuse("Missing value for $flag") }
+        kept.push(trimmed)
+    }
+    kept
+}
+
+priv fn filled(flag: str, value: Option<str>) -> Option<str> fails { cli.Usage } {
+    let .Some(text) = value else { return .None }
+    if text.trim().is_empty() { fail cli.refuse("Missing value for $flag") }
+    .Some(text.clone())
+}
+
+priv fn known<T: Copy>(flag: str, name: str, move parsed: Option<T>) -> T fails { cli.Usage } {
+    match parsed {
+        .Some(value) => value,
+        .None => fail cli.refuse("Invalid $flag: $name"),
+    }
+}
+
+priv fn chosen_profiles(names: Vec<str>, all: bool) -> Profiles {
+    if !names.is_empty() { .Selected(names.clone()) } else if all { .All } else { .Default }
+}

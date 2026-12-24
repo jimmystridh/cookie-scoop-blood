@@ -1,0 +1,96 @@
+namespace cookie_scoop
+
+priv const HOST: str = ".example.com"
+priv const COOKIE_TEXT: str = "登录成功🍪"
+
+priv fn opened(value: str, sealed_for: Option<str>, read_for: Option<str>) -> Unsealed {
+    let key = cookie_key("pw", "saltysalt", 1_003)
+    unseal(sealed_with(value, key, "v10", sealed_for), [key], read_for)
+}
+
+priv fn text_of(unsealed: Unsealed) -> Option<str> { if unsealed is .Value(text) { .Some(text.clone()) } else { .None } }
+
+test "detects Chromium encrypted value prefixes" {
+    assert seal_version("v10payload") == .Some(.V10)
+    assert seal_version("v11payload") == .Some(.V11)
+    assert seal_version("v20payload") == .Some(.V20)
+    assert seal_version("v99payload") == .Some(.Other)
+    assert seal_version("v2") is .None
+    assert seal_version("abc") is .None
+    assert seal_version("v1x") is .None
+    assert seal_version("") is .None
+}
+
+test "derives 16-byte keys with the iterations of each platform" {
+    assert cookie_key("peanuts", "saltysalt", 1).len() == 16
+    assert cookie_key("test_password", "saltysalt", 1_003).len() == 16
+    assert cookie_key("pw", "pepper", 1_003) != cookie_key("pw", "saltysalt", 1_003)
+}
+
+test "decrypts AES-128-CBC v10 and checks the host hash when the database has one" {
+    assert text_of(opened("hello", .Some(HOST), .Some(HOST))) == .Some("hello")
+    assert text_of(opened("hello", .Some(HOST), .None)) is .None
+    assert text_of(opened("hello_cookie_value", .None, .None)) == .Some("hello_cookie_value")
+}
+
+test "verifies the hash prefix against the raw host key" {
+    assert opened("actual_value", .Some(".example.test"), .Some("example.test")) is .WrongHost
+    assert opened("actual_value", .Some(HOST), .Some(".other.example")) is .WrongHost
+    assert opened("short", .None, .Some(HOST)) is .WrongHost
+    assert text_of(opened("", .Some(HOST), .Some(HOST))) == .Some("")
+}
+
+test "version 24 values lose exactly the hash, whatever their length or script" {
+    let long = "session-token-abcdefghijklmnopqrstuvwxyz-0123456789"
+    assert text_of(opened(long, .Some(HOST), .Some(HOST))) == .Some(long.clone())
+    assert text_of(opened(COOKIE_TEXT, .Some(HOST), .Some(HOST))) == .Some(COOKIE_TEXT.clone())
+}
+
+test "pre version 24 values are kept whole, short, long and unicode" {
+    let long = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert text_of(opened(long, .None, .None)) == .Some(long.clone())
+    assert text_of(opened("yes", .None, .None)) == .Some("yes")
+    assert text_of(opened(COOKIE_TEXT, .None, .None)) == .Some(COOKIE_TEXT.clone())
+}
+
+test "derives AES-128-CBC keys with a custom salt" {
+    let plain_key = cookie_key("pw", "saltysalt", 1_003)
+    let pepper_key = cookie_key("pw", "pepper", 1_003)
+    let sealed = sealed_with("v11-value", pepper_key, "v11", .Some(HOST))
+    assert text_of(unseal(sealed, [plain_key], .Some(HOST))) is .None
+    assert text_of(unseal(sealed, [pepper_key], .Some(HOST))) == .Some("v11-value")
+}
+
+test "tries several keys, and the right one wins wherever it stands" {
+    let right = cookie_key("pw", "saltysalt", 1)
+    let wrong = cookie_key("wrong", "saltysalt", 1)
+    let sealed = sealed_with("ok", right, "v10", .Some(HOST))
+    assert text_of(unseal(sealed, [wrong.clone(), right.clone()], .Some(HOST))) == .Some("ok")
+    assert text_of(unseal(sealed, [right.clone(), wrong.clone()], .Some(HOST))) == .Some("ok")
+    assert text_of(unseal(sealed, [wrong], .Some(HOST))) is .None
+}
+
+test "broken ciphertext and text that is no UTF-8 are unreadable" {
+    let key = cookie_key("pw", "saltysalt", 1_003)
+    assert unseal("v10", [key.clone()], .None) is .Unreadable
+    assert unseal("v10short", [key.clone()], .None) is .Unreadable
+    let bytes = std.bytes.of_str("v10")
+    bytes.push_bytes(seal_aes128_cbc(key, CBC_IV, [0xffu8, 0xfeu8]))
+    assert unseal(bytes, [key.clone()], .None) is .Unreadable
+}
+
+test "leading control characters are not part of the value" {
+    assert text_of(cookie_text("\t\nvalue", .None)) == .Some("value")
+}
+
+test "a value without a version prefix is plain text on macOS and unreadable on linux" {
+    provide { ScriptedCommands, StubProcess, std.sys.Env.Test, SafeStorage.System } {
+        let warnings: Vec<str> = []
+        let mac = KeyRing { platform: .MacOs, timeout_ms: 1 }
+        let linux = KeyRing { platform: .Linux, timeout_ms: 1 }
+        assert text_of(unseal_for(mut mac, .Chrome, "plain_cookie_value", .None, mut warnings)?) == .Some("plain_cookie_value")
+        assert unseal_for(mut linux, .Chrome, "plain_cookie_value", .None, mut warnings)? is .Unreadable
+        assert warnings.is_empty()
+        assert Commands.lines().is_empty()
+    }
+}

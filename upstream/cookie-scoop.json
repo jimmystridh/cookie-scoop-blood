@@ -1,0 +1,233 @@
+{
+  "public_api": {
+    "cli": "struct Cli { /// URL to extract cookies for (must include protocol) #[arg(long)] url: String, /// Browser backends to try (comma-separated: chrome,edge,firefox,safari) #[arg(long, value_delimiter = ',')] browsers: Option<Vec<String>>, /// Cookie retrieval mode #[arg(long, default_value = \"merge\")] mode: String, /// Output as Cookie header string instead of JSON #[arg(long)] header: bool, /// Chrome profile name or path. Repeat to read multiple profiles #[arg(long)] chrome_profile: Vec<String>, /// Edge profile name or path. Repeat to read multiple profiles #[arg(long)] edge_profile: Vec<String>, /// Firefox profile name or path. Repeat to read multiple profiles #[arg(long)] firefox_profile: Vec<String>, /// Read all discovered profiles for selected Chrome, Edge, and Firefox backends #[arg(long, conflicts_with_all = [\"chrome_profile\", \"edge_profile\", \"firefox_profile\"])] all_profiles: bool, /// Browser targeted by the Chrome backend (Arc and Dia are macOS-only) #[arg(long, value_enum)] chromium_browser: Option<ChromiumTarget>, /// Safari cookies file path. Repeat to read multiple files #[arg(long)] safari_cookies_file: Vec<String>, /// Allowlist of cookie names (comma-separated) #[arg(long, value_delimiter = ',')] names: Option<Vec<String>>, /// Additional origins (comma-separated) #[arg(long, value_delimiter = ',')] origins: Option<Vec<String>>, /// Include expired cookies #[arg(long)] include_expired: bool, /// Timeout for OS helper calls in milliseconds #[arg(long)] timeout_ms: Option<u64>, /// Inline cookies JSON string #[arg(long)] inline_json: Option<String>, /// Inline cookies base64 string #[arg(long)] inline_base64: Option<String>, /// Inline cookies file path #[arg(long)] inline_file: Option<String>, /// Dedupe cookies by name in header output #[arg(long)] dedupe_by_name: bool, /// Sort cookies by name in header output #[arg(long, default_value = \"true\")] sort: bool, /// Enable debug output #[arg(long)] debug: bool, }",
+    "crates/cookie-scoop/src/lib.rs": [
+      "pub mod providers",
+      "pub mod types",
+      "pub mod util",
+      "pub use public::{get_cookies, to_cookie_header}",
+      "pub use types::{ BrowserName, ChromiumBrowser, Cookie, CookieHeaderOptions, CookieHeaderSort, CookieMode, CookieSameSite, CookieSource, GetCookiesOptions, GetCookiesResult, ProfileSelection, }"
+    ],
+    "crates/cookie-scoop/src/providers/chrome.rs": [
+      "pub struct ChromeOptions { pub profile: Option<String>, pub timeout_ms: Option<u64>, pub include_expired: Option<bool>, pub debug: Option<bool>, pub profiles: Option<ProfileSelection>, pub chromium_browser: Option<ChromiumBrowser>, }",
+      "pub async fn get_cookies_from_chrome( options: ChromeOptions, origins: &[String], allowlist_names: Option<&HashSet<String>>, ) -> GetCookiesResult"
+    ],
+    "crates/cookie-scoop/src/providers/chromium/crypto.rs": [
+      "pub enum DecryptError { InvalidCiphertext, HostBinding, }",
+      "pub fn derive_aes128_cbc_key(password: &str, iterations: u32) -> Vec<u8>",
+      "pub fn decrypt_chromium_aes128_cbc( encrypted_value: &[u8], key_candidates: &[Vec<u8>], expected_host: Option<&str>, treat_unknown_prefix_as_plaintext: bool, ) -> Result<String, DecryptError>",
+      "pub fn decrypt_chromium_aes256_gcm( encrypted_value: &[u8], key: &[u8], expected_host: Option<&str>, ) -> Result<String, DecryptError>"
+    ],
+    "crates/cookie-scoop/src/providers/chromium/keychain.rs": [
+      "pub async fn read_keychain_generic_password( account: &str, service: &str, timeout_ms: u64, ) -> Result<String, String>",
+      "pub async fn read_keychain_generic_password_first( account: &str, services: &[&str], timeout_ms: u64, label: &str, ) -> Result<String, String>"
+    ],
+    "crates/cookie-scoop/src/providers/chromium/linux_keyring.rs": [
+      "pub enum LinuxKeyringBackend { Gnome, Kwallet, Basic, }",
+      "pub async fn get_linux_chromium_safe_storage_password( app: &str, backend_override: Option<LinuxKeyringBackend>, ) -> (String, Vec<String>)"
+    ],
+    "crates/cookie-scoop/src/providers/chromium/mod.rs": [
+      "pub mod crypto",
+      "pub mod keychain",
+      "pub mod linux_keyring",
+      "pub mod paths",
+      "pub mod shared",
+      "pub mod windows_dpapi",
+      "pub mod windows_master_key"
+    ],
+    "crates/cookie-scoop/src/providers/chromium/paths.rs": [
+      "pub fn looks_like_path(value: &str) -> bool",
+      "pub fn expand_path(input: &str) -> PathBuf",
+      "pub fn resolve_cookies_db_from_profile_or_roots( profile: Option<&str>, roots: &[PathBuf], ) -> Option<PathBuf>",
+      "pub fn chrome_roots() -> Vec<PathBuf>",
+      "pub fn edge_roots() -> Vec<PathBuf>",
+      "pub fn resolve_chromium_paths_windows( local_app_data_vendor_path: &str, profile: Option<&str>, ) -> (Option<PathBuf>, Option<PathBuf>)"
+    ],
+    "crates/cookie-scoop/src/providers/chromium/shared.rs": [
+      "pub type DecryptFn = Box<dyn Fn(&[u8], Option<&str>) -> Result<String, DecryptError> + Send + Sync>",
+      "pub async fn get_cookies_from_chrome_sqlite_db( db_path: &str, profile: Option<&str>, include_expired: bool, origins: &[String], allowlist_names: Option<&HashSet<String>>, decrypt: DecryptFn, browser: BrowserName, ) -> GetCookiesResult"
+    ],
+    "crates/cookie-scoop/src/providers/chromium/windows_dpapi.rs": [
+      "pub async fn dpapi_unprotect(data: &[u8], timeout_ms: Option<u64>) -> Result<Vec<u8>, String>"
+    ],
+    "crates/cookie-scoop/src/providers/chromium/windows_master_key.rs": [
+      "pub async fn get_windows_chromium_master_key( user_data_dir: &std::path::Path, label: &str, ) -> Result<Vec<u8>, String>"
+    ],
+    "crates/cookie-scoop/src/providers/edge.rs": [
+      "pub struct EdgeOptions { pub profile: Option<String>, pub timeout_ms: Option<u64>, pub include_expired: Option<bool>, pub debug: Option<bool>, pub profiles: Option<ProfileSelection>, }",
+      "pub async fn get_cookies_from_edge( options: EdgeOptions, origins: &[String], allowlist_names: Option<&HashSet<String>>, ) -> GetCookiesResult"
+    ],
+    "crates/cookie-scoop/src/providers/firefox.rs": [
+      "pub async fn get_cookies_from_firefox( options: FirefoxOptions, origins: &[String], allowlist_names: Option<&HashSet<String>>, ) -> GetCookiesResult",
+      "pub struct FirefoxOptions { pub profile: Option<String>, pub include_expired: Option<bool>, pub profiles: Option<ProfileSelection>, }"
+    ],
+    "crates/cookie-scoop/src/providers/inline.rs": [
+      "pub struct InlineSource { pub source: String, pub payload: String, }",
+      "pub async fn get_cookies_from_inline( inline: &InlineSource, origins: &[String], allowlist_names: Option<&HashSet<String>>, ) -> GetCookiesResult"
+    ],
+    "crates/cookie-scoop/src/providers/mod.rs": [
+      "pub mod chrome",
+      "pub mod chromium",
+      "pub mod edge",
+      "pub mod firefox",
+      "pub mod inline",
+      "pub mod safari"
+    ],
+    "crates/cookie-scoop/src/providers/safari.rs": [
+      "pub async fn get_cookies_from_safari( options: SafariOptions, origins: &[String], allowlist_names: Option<&HashSet<String>>, ) -> GetCookiesResult",
+      "pub struct SafariOptions { pub include_expired: Option<bool>, pub file: Option<String>, }"
+    ],
+    "crates/cookie-scoop/src/public.rs": [
+      "pub async fn get_cookies(options: GetCookiesOptions) -> GetCookiesResult",
+      "pub fn to_cookie_header(cookies: &[Cookie], options: &CookieHeaderOptions) -> String"
+    ],
+    "crates/cookie-scoop/src/types.rs": [
+      "pub enum BrowserName { Chrome, Edge, Firefox, Safari, }",
+      "pub fn from_str_loose(s: &str) -> Option<Self>",
+      "pub enum ChromiumBrowser { Chrome, Chromium, Brave, Arc, Dia, }",
+      "pub enum ProfileSelection { Selected(Vec<String>), All, }",
+      "pub enum CookieSameSite { Strict, Lax, None, }",
+      "pub enum CookieMode { Merge, First, }",
+      "pub struct CookieSource { pub browser: BrowserName, #[serde(skip_serializing_if = \"Option::is_none\")] pub profile: Option<String>, #[serde(skip_serializing_if = \"Option::is_none\")] pub origin: Option<String>, #[serde(skip_serializing_if = \"Option::is_none\")] pub store_id: Option<String>, }",
+      "pub struct Cookie { pub name: String, pub value: String, #[serde(skip_serializing_if = \"Option::is_none\")] pub domain: Option<String>, #[serde(rename = \"hostOnly\", skip_serializing_if = \"Option::is_none\")] pub host_only: Option<bool>, #[serde(skip_serializing_if = \"Option::is_none\")] pub path: Option<String>, #[serde(skip_serializing_if = \"Option::is_none\")] pub url: Option<String>, #[serde(skip_serializing_if = \"Option::is_none\")] pub expires: Option<i64>, #[serde(skip_serializing_if = \"Option::is_none\")] pub secure: Option<bool>, #[serde(rename = \"httpOnly\", skip_serializing_if = \"Option::is_none\")] pub http_only: Option<bool>, #[serde(rename = \"sameSite\", skip_serializing_if = \"Option::is_none\")] pub same_site: Option<CookieSameSite>, #[serde(skip_serializing_if = \"Option::is_none\")] pub source: Option<CookieSource>, }",
+      "pub struct GetCookiesOptions { pub url: String, pub origins: Option<Vec<String>>, pub names: Option<Vec<String>>, pub browsers: Option<Vec<BrowserName>>, pub profile: Option<String>, pub chrome_profile: Option<String>, pub edge_profile: Option<String>, pub firefox_profile: Option<String>, pub safari_cookies_file: Option<String>, pub chrome_profiles: Option<ProfileSelection>, pub edge_profiles: Option<ProfileSelection>, pub firefox_profiles: Option<ProfileSelection>, pub safari_cookies_files: Option<Vec<String>>, pub chromium_browser: Option<ChromiumBrowser>, pub include_expired: Option<bool>, pub timeout_ms: Option<u64>, pub debug: Option<bool>, pub mode: Option<CookieMode>, pub inline_cookies_file: Option<String>, pub inline_cookies_json: Option<String>, pub inline_cookies_base64: Option<String>, }",
+      "pub fn new(url: impl Into<String>) -> Self",
+      "pub fn origins(mut self, origins: Vec<String>) -> Self",
+      "pub fn names(mut self, names: Vec<String>) -> Self",
+      "pub fn browsers(mut self, browsers: Vec<BrowserName>) -> Self",
+      "pub fn chrome_profile(mut self, profile: impl Into<String>) -> Self",
+      "pub fn edge_profile(mut self, profile: impl Into<String>) -> Self",
+      "pub fn firefox_profile(mut self, profile: impl Into<String>) -> Self",
+      "pub fn safari_cookies_file(mut self, file: impl Into<String>) -> Self",
+      "pub fn chrome_profiles(mut self, profiles: ProfileSelection) -> Self",
+      "pub fn edge_profiles(mut self, profiles: ProfileSelection) -> Self",
+      "pub fn firefox_profiles(mut self, profiles: ProfileSelection) -> Self",
+      "pub fn safari_cookies_files(mut self, files: Vec<String>) -> Self",
+      "pub fn chromium_browser(mut self, browser: ChromiumBrowser) -> Self",
+      "pub fn include_expired(mut self, include: bool) -> Self",
+      "pub fn timeout_ms(mut self, ms: u64) -> Self",
+      "pub fn debug(mut self, debug: bool) -> Self",
+      "pub fn mode(mut self, mode: CookieMode) -> Self",
+      "pub fn inline_cookies_file(mut self, file: impl Into<String>) -> Self",
+      "pub fn inline_cookies_json(mut self, json: impl Into<String>) -> Self",
+      "pub fn inline_cookies_base64(mut self, b64: impl Into<String>) -> Self",
+      "pub struct GetCookiesResult { pub cookies: Vec<Cookie>, pub warnings: Vec<String>, }",
+      "pub struct CookieHeaderOptions { pub dedupe_by_name: bool, pub sort: CookieHeaderSort, }",
+      "pub enum CookieHeaderSort { Name, None, }"
+    ],
+    "crates/cookie-scoop/src/util/base64.rs": [
+      "pub fn try_decode_base64_json(input: &str) -> Option<String>"
+    ],
+    "crates/cookie-scoop/src/util/exec.rs": [
+      "pub struct ExecResult { pub code: i32, pub stdout: String, pub stderr: String, }",
+      "pub async fn exec_capture(program: &str, args: &[&str], timeout_ms: Option<u64>) -> ExecResult"
+    ],
+    "crates/cookie-scoop/src/util/expire.rs": [
+      "pub fn normalize_expiration(expires: i64) -> Option<i64>"
+    ],
+    "crates/cookie-scoop/src/util/host_match.rs": [
+      "pub fn host_matches_cookie_domain(host: &str, cookie_domain: &str) -> bool"
+    ],
+    "crates/cookie-scoop/src/util/mod.rs": [
+      "pub mod base64",
+      "pub mod exec",
+      "pub mod expire",
+      "pub mod host_match",
+      "pub mod origins"
+    ],
+    "crates/cookie-scoop/src/util/origins.rs": [
+      "pub fn normalize_origins(url_str: &str, extra_origins: Option<&[String]>) -> Vec<String>",
+      "pub fn extract_host(origin: &str) -> Option<String>"
+    ]
+  },
+  "repository": "https://github.com/jimmystridh/cookie-scoop.git",
+  "revision": "deecf2683a1ab1c7e144597b115ebe222b302efb",
+  "schema_version": 1,
+  "source_sha256": {
+    "crates/cookie-scoop-cli/src/main.rs": "f2ba4d345f09338b88d6e677978231afa71a8c4cd812ba2c028850c7e99f46c5",
+    "crates/cookie-scoop/src/lib.rs": "7b802eaaff2198b53e38869215b02d1d9caf998d66fc1f366b711f5afe288104",
+    "crates/cookie-scoop/src/providers/chrome.rs": "6cab32d4826f8826ab9d64f7bc3263e1f85ea5c25fa66046c13c7ba27661233d",
+    "crates/cookie-scoop/src/providers/chromium/crypto.rs": "a5e3f186be1eb1ff3d87cb66d7288098ba9db7ca8ce908f24a14a3e9624b2569",
+    "crates/cookie-scoop/src/providers/chromium/keychain.rs": "de62fbbd26e3107fcb4f68ce0cb9cf40b1592a4761444615b1171a4b5b18fe0f",
+    "crates/cookie-scoop/src/providers/chromium/linux_keyring.rs": "f8f7047f71614189380fa366e5ea37a2c76e03b3c226a6c99791e7ce50aec3b3",
+    "crates/cookie-scoop/src/providers/chromium/mod.rs": "659e26a05f9ff61489094e9d7515d05dfccd4ac3e027952093a757d56a604cb7",
+    "crates/cookie-scoop/src/providers/chromium/paths.rs": "fb9eb61ad1dc37120fc5926d5d7e0c41e3a006005d3bd3900e068c565ec213ab",
+    "crates/cookie-scoop/src/providers/chromium/shared.rs": "0fe82539c4b1c39722eb809e7ba69d8a995c38f3e7b6b72c216690b970cc2107",
+    "crates/cookie-scoop/src/providers/chromium/windows_dpapi.rs": "d6d40d776ae3ab4b954ca054acc7c829440846bf589fdc0ed086bbf4187a3797",
+    "crates/cookie-scoop/src/providers/chromium/windows_master_key.rs": "a7eb7834c782c5b88cd6a71117a976c10b805f1beb1ae5c372149b79bf4a8229",
+    "crates/cookie-scoop/src/providers/edge.rs": "28184a0f39e39c22da16c9cedb817192268876bb6204ff20c0e55ff8a1f0d1e8",
+    "crates/cookie-scoop/src/providers/firefox.rs": "f22a62c39ac9ec2cf3a8fb86fd649b4d8a9a4ca9552f2426737af120e1d70f2b",
+    "crates/cookie-scoop/src/providers/inline.rs": "d1f793c298de020cbc97dff093d3e21676eaddfe3a935177c4c83e7a03e1487e",
+    "crates/cookie-scoop/src/providers/mod.rs": "75900663beb2d6b09a130199fdb73e4494f2d6770cf72467933ff3739bbb4191",
+    "crates/cookie-scoop/src/providers/safari.rs": "c00db8b5332ed1743fe1f4df565e36ede01296adf8f5593ad21ddfc0228c6df6",
+    "crates/cookie-scoop/src/public.rs": "be62a1bee4613824262e0136f90d038ea1cb67103d2cd52165b37c272d996d93",
+    "crates/cookie-scoop/src/types.rs": "556623b8bd6eea5f67e83da07dc316cb270f5973b0f89c7e001e91cd5c7c4c39",
+    "crates/cookie-scoop/src/util/base64.rs": "44b61fa45136332a693f12f756f8b9fda42f9b4bf61d940d408c88861c591fc3",
+    "crates/cookie-scoop/src/util/exec.rs": "8bdb4b7a754af16de45362f7ffa9e39ab4d1d0b0f76544ee1afb2548830a6d6c",
+    "crates/cookie-scoop/src/util/expire.rs": "d58dcea029e3e2757ac23ab23e433891ba260d116fd82605acd82c57607cb235",
+    "crates/cookie-scoop/src/util/host_match.rs": "2201c2fb5c596e35fff280466ae70ca221b15c9c7e1f95d8ffe0c5ff6fe56e97",
+    "crates/cookie-scoop/src/util/mod.rs": "0c81119ba6799fcdf8e8d3cd59e00e34cb09dbd5210a899d1990e30dc003618c",
+    "crates/cookie-scoop/src/util/origins.rs": "7d88010f3a757f6e78ef2d6f4b37cefeae53089fc84165627c05b780e31a9466",
+    "crates/cookie-scoop/src/util/sqlite.rs": "b00a1dfe415f115ee72705ddb8bc551f8c29630a68fd396d0de4be6021eed85f"
+  },
+  "tests": {
+    "crates/cookie-scoop/src/providers/chromium/crypto.rs": [
+      "test_derive_key",
+      "test_derive_key_macos_iterations",
+      "test_aes128_cbc_roundtrip",
+      "test_aes256_gcm_roundtrip",
+      "test_unknown_prefix_as_plaintext",
+      "test_unknown_prefix_strict",
+      "verifies_hash_prefix_against_the_raw_host_key"
+    ],
+    "crates/cookie-scoop/src/providers/chromium/paths.rs": [
+      "resolves_display_names_and_discovers_cookie_databases_once"
+    ],
+    "crates/cookie-scoop/src/providers/inline.rs": [
+      "parses_json_array",
+      "parses_wrapped_object",
+      "filters_by_domain",
+      "filters_by_name",
+      "base64_encoded_json"
+    ],
+    "crates/cookie-scoop/src/providers/safari.rs": [
+      "decode_empty_buffer",
+      "decode_wrong_magic",
+      "decode_synthetic_binary_cookies"
+    ],
+    "crates/cookie-scoop/src/util/base64.rs": [
+      "standard_base64",
+      "base64url",
+      "invalid_base64",
+      "not_json",
+      "empty_input"
+    ],
+    "crates/cookie-scoop/src/util/expire.rs": [
+      "zero_returns_none",
+      "negative_returns_none",
+      "seconds_epoch",
+      "milliseconds_epoch",
+      "windows_epoch_microseconds"
+    ],
+    "crates/cookie-scoop/src/util/host_match.rs": [
+      "exact_match",
+      "subdomain_match",
+      "leading_dot",
+      "case_insensitive",
+      "no_match"
+    ],
+    "crates/cookie-scoop/src/util/origins.rs": [
+      "basic_origin",
+      "with_extras",
+      "dedupes",
+      "ignores_malformed"
+    ],
+    "crates/cookie-scoop/tests/browser_regressions.rs": [
+      "firefox_filters_and_normalizes_modern_expiry_with_many_origins",
+      "firefox_keeps_distinct_profiles_and_preserves_legacy_expiry",
+      "opaque_urls_and_isolated_inline_payloads_fail_closed",
+      "chromium_verifies_host_binding_and_scope_across_many_origins"
+    ]
+  },
+  "version": "0.2.0"
+}

@@ -1,0 +1,87 @@
+namespace cookie_scoop
+
+priv struct ChromiumRequest {
+    browser: ChromiumBrowser
+    /// The caller named this browser, so a database is never taken for another one's.
+    pinned: bool
+    selectors: Vec<Selector>
+    timeout_ms: u64
+}
+
+/// The wanted cookies of every database the request finds.
+priv fn read_chromium(request: ChromiumRequest, filter: Filter) -> Extraction
+    needs { std.sys.Fs, std.sys.Env, Platform, SafeStorage } fails { Error } {
+    let platform = Platform.os()
+    let label = request.browser.label()
+    if !is_read_on(request.browser, platform) {
+        return Extraction { warnings: ["$label profile discovery is unavailable on this platform."] }
+    }
+    let roots = chromium_roots(request.browser)
+    if platform is .MacOs && request.browser is .Chrome && !request.pinned {
+        for root in chromium_roots(.Brave) { roots.push(root.clone()) }
+    }
+    let many = request.selectors.len() > 1 || request.selectors.contains(Selector.All)
+    let ring = KeyRing { platform, timeout_ms: request.timeout_ms }
+    let seen: Set<str> = Set.new()
+    let result = Extraction {}
+    for selector in request.selectors {
+        let databases = if request.browser is .ClaudeDesktop && !(selector is .Named(_)) {
+            root_databases(roots, mut result.warnings)
+        } else {
+            chromium_databases(roots, selector, mut result.warnings)
+        }
+        if databases.is_empty() { result.warnings.push("$label cookies database not found.") }
+        for database in databases {
+            let identity = canonical(database.path)
+            if !seen.insert(identity.clone()) { continue }
+            let browser = if request.pinned || request.browser is .Edge {
+                request.browser
+            } else {
+                browser_of(identity) ?? browser_of(database.path) ?? request.browser
+            }
+            let source = Source {
+                browser: browser.family(),
+                profile: database.profile.clone(),
+                store_id: if many { .Some(identity) } else { .None },
+            }
+            let read = read_chromium_database(database.path, source, browser, filter, mut ring)?
+            append(mut result, move read)
+        }
+    }
+    result
+}
+
+/// The store Claude's desktop app keeps in its root, without profiles.
+priv fn root_databases(roots: [str], mut warnings: Vec<str>) -> Vec<ProfileDatabase> needs { std.sys.Fs } {
+    match first_named_database(roots, mut warnings) {
+        .Some(path) => [database_at(path)],
+        .None => [],
+    }
+}
+
+/// The browser that owns a database: by its known directory, else by a telling directory name.
+priv fn browser_of(database: str) -> Option<ChromiumBrowser> needs { std.sys.Env, Platform } {
+    let platform = Platform.os()
+    for browser in ChromiumBrowser.all() {
+        for root in chromium_roots(browser) {
+            if std.path.is_under_in(.Posix, database, root) { return .Some(browser) }
+        }
+    }
+    for part in database.split("/") {
+        let named: Option<ChromiumBrowser> = match std.text.ascii_lower_str(part) {
+            "bravesoftware" | "brave-browser" | "brave browser" => .Some(.Brave),
+            "chromium" => .Some(.Chromium),
+            "arc" => .Some(.Arc),
+            "dia" => .Some(.Dia),
+            _ => .None,
+        }
+        if named is .Some(browser) { return if is_read_on(browser, platform) { named } else { .None } }
+    }
+    .None
+}
+
+priv fn append(mut result: Extraction, move more: Extraction) {
+    let Extraction { cookies, warnings } = move more
+    for cookie in move cookies { result.cookies.push(move cookie) }
+    for warning in move warnings { result.warnings.push(move warning) }
+}

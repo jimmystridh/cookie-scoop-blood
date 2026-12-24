@@ -1,0 +1,245 @@
+namespace cookie_scoop
+
+priv const VALUE_FLAGS: [str; 18] = [
+    "--url", "--origins", "--domain", "--browsers", "--mode", "--names", "--chromium-browser", "--firefox-build",
+    "--profile", "--chrome-profile", "--edge-profile", "--firefox-profile", "--safari-profile",
+    "--safari-cookies-file", "--timeout-ms", "--inline-json", "--inline-base64", "--inline-file",
+]
+
+priv const SID_JSON: str = "{\"cookies\":[{\"name\":\"sid\",\"value\":\"1\",\"domain\":\"example.com\"}]}"
+
+priv struct Ran {
+    code: u8
+    stdout: str
+    stderr: str
+}
+
+/// Runs the program with these arguments on the machine a test provides.
+priv fn ran(args: [str]) -> Ran needs { Machine, std.sys.Env.TestControl } fails { std.Malformed } {
+    std.sys.Env.Test.clear_args()
+    for arg in args { std.sys.Env.Test.push_arg(arg) }
+    provide { std.sys.Stdio.Capture } {
+        let code = run()
+        Ran { code, stdout: std.sys.Stdio.CaptureControl.stdout_text()?, stderr: std.sys.Stdio.CaptureControl.stderr_text()? }
+    }
+}
+
+priv fn requested(args: [str]) -> Request fails { cli.Usage } {
+    let list: Vec<str> = []
+    for arg in args { list.push(arg.clone()) }
+    request_of(parsed(list)?)?
+}
+
+priv fn refusal(args: [str]) -> Option<cli.Usage> { (try requested(args)).err() }
+
+priv fn urls_of(request: Request) -> Vec<str> { if request.target is .Urls(urls) { urls.clone() } else { [] } }
+
+test "reads a bare host, browsers, names and header options" {
+    let request = requested(["--url", "github.com", "--browsers", "chrome,firefox", "--header", "--names", "user_session,logged_in"])?
+    assert urls_of(request) == ["https://github.com"]
+    assert request.options.browsers == [Browser.Chrome, .Firefox]
+    assert request.options.names == ["user_session", "logged_in"]
+    assert request.header is .Some(_) && request.warns
+}
+
+test "reads profile, origin, mode and inline options" {
+    let request = requested([
+        "--url", "https://app.example.com/path", "--origins=https://accounts.example.com,other.example.com", "--profile", "Default",
+        "--chromium-browser", "brave", "--mode", "first", "--include-expired", "--timeout-ms", "5000", "--inline-file", "/tmp/cookies.json",
+    ])?
+    assert urls_of(request) == ["https://app.example.com/path", "https://accounts.example.com", "https://other.example.com"]
+    assert request.options.profile == .Some("Default")
+    assert request.options.chromium == .Some(.Brave) && request.options.mode == .Some(.First)
+    assert request.options.include_expired && request.options.timeout_ms == .Some(5_000)
+    assert request.options.inline_file == .Some("/tmp/cookies.json")
+}
+
+test "reads the profile and inline options of each browser" {
+    let request = requested([
+        "--url", "example.com", "--browsers=edge,safari", "--chrome-profile", "ChromeProfile", "--edge-profile", "EdgeProfile",
+        "--edge-profile", "Other", "--firefox-profile", "FirefoxProfile", "--safari-profile", "Work", "--safari-cookies-file",
+        "/tmp/Cookies.binarycookies", "--firefox-build", "beta", "--inline-json", "{\"cookies\":[]}", "--inline-base64",
+        "eyJjb29raWVzIjpbXX0=", "--debug",
+    ])?
+    assert request.options.browsers == [Browser.Edge, .Safari]
+    assert request.options.chrome_profiles == .Selected(["ChromeProfile"])
+    assert request.options.edge_profiles == .Selected(["EdgeProfile", "Other"])
+    assert request.options.firefox_profiles == .Selected(["FirefoxProfile"])
+    assert request.options.safari_profiles == .Selected(["Work", "/tmp/Cookies.binarycookies"])
+    assert request.options.firefox == .Some(.Beta)
+    assert request.options.inline_json == .Some("{\"cookies\":[]}") && request.options.inline_base64 == .Some("eyJjb29raWVzIjpbXX0=")
+    assert request.header is .None && request.warns
+}
+
+test "every Chromium browser and Firefox build can be named" {
+    for browser in ChromiumBrowser.all() {
+        assert requested(["--url", "example.com", "--chromium-browser", browser.id()])?.options.chromium == .Some(browser)
+    }
+    for build in FirefoxBuild.all() {
+        assert requested(["--url", "example.com", "--firefox-build", build.id()])?.options.firefox == .Some(build)
+    }
+}
+
+test "all profiles means all profiles, and excludes naming one" {
+    let options = requested(["--url", "example.com", "--all-profiles"])?.options
+    assert options.chrome_profiles == .All && options.edge_profiles == .All
+    assert options.firefox_profiles == .All && options.safari_profiles == .All
+    for flag in ["--profile", "--chrome-profile", "--edge-profile", "--firefox-profile", "--safari-profile"] {
+        assert refusal(["--url", "example.com", "--all-profiles", flag.clone(), "Work"]) is .Some(_)
+    }
+    let mixed = requested(["--url", "example.com", "--all-profiles", "--safari-cookies-file", "/f"])?.options
+    assert mixed.chrome_profiles == .All && mixed.safari_profiles == .Selected(["/f"])
+}
+
+test "options that are not given keep the library's defaults" {
+    let request = requested(["--url", "https://example.test/"])?
+    assert request.options.browsers.is_empty() && request.options.names.is_empty()
+    assert request.options.mode is .None && request.options.timeout_ms is .None && request.options.chromium is .None
+    assert request.options.chrome_profiles == .Default && request.options.safari_profiles == .Default
+    assert request.header is .None && !request.warns && !request.options.include_expired
+}
+
+test "missing and blank values are refused before anything is read" {
+    for flag in VALUE_FLAGS {
+        let start: Vec<str> = if flag == "--url" || flag == "--domain" { [] } else { ["--url", "example.test"] }
+        let mistakes: Vec<Vec<str>> = [[], [""], [" \t"], ["--debug"], ["-h"]]
+        for given in mistakes {
+            let args = start.clone()
+            args.push(flag.clone())
+            for value in given { args.push(value.clone()) }
+            let refused = refusal(args)
+            assert refused is .Some(usage) && usage.code == 2
+        }
+        for value in ["", "  "] {
+            let args = start.clone()
+            args.push("$flag=$value")
+            assert refusal(args) is .Some(_)
+        }
+    }
+}
+
+test "lists with an empty entry are refused" {
+    for flag in ["--browsers", "--names", "--origins"] {
+        for value in [" , ", ",", "chrome,,edge", ",chrome", "chrome, "] {
+            assert refusal(["--url", "example.test", flag.clone(), value.clone()]) is .Some(_)
+        }
+    }
+    assert refusal(["--url", "example.test", "--names=a", "--names="]) is .Some(_)
+}
+
+test "lists may have spaces around their entries" {
+    let options = requested(["--url", "example.test", "--browsers", "chrome, firefox", "--names", " a , b"])?.options
+    assert options.browsers == [Browser.Chrome, .Firefox] && options.names == ["a", "b"]
+}
+
+test "unknown names and numbers are refused with the flag and the value" {
+    let cases: Vec<(str, str)> = [
+        ("--browsers", "opera"), ("--mode", "latest"), ("--chromium-browser", "netscape"), ("--firefox-build", "esr"),
+        ("--timeout-ms", "0"), ("--sort", "value"), ("--origins", "file:///etc/hosts"),
+    ]
+    for (flag, value) in cases {
+        let refused = refusal(["--url", "example.com", flag.clone(), value.clone()])
+        assert refused is .Some(usage) && usage.message.contains("Invalid $flag: $value")
+    }
+    assert refusal(["--url", "example.com", "--timeout-ms", "soon"]) is .Some(_)
+    assert refusal(["--url", "example.com", "--wat"]) is .Some(_)
+    assert refusal(["--url", "example.com", "two.example"]) is .Some(_)
+}
+
+test "a target is needed, and it is a URL or a domain, not both" {
+    assert refusal([]) is .Some(missing) && missing.message.contains("--url or --domain")
+    assert refusal(["--url", "example.com", "--domain", "example.com"]) is .Some(_)
+    assert refusal(["--domain", "example.com", "--origins", "example.org"]) is .Some(_)
+    for url in ["file:///etc/hosts", "https://", "about://blank"] { assert refusal(["--url", url.clone()]) is .Some(_) }
+    assert refusal(["--url", "one.example", "--url", "two.example"]) is .Some(_)
+}
+
+test "prints the version of the package without a target" {
+    provide { std.sys.SystemFs } {
+        let manifest = std.sys.Fs.read_text("package.blood")?
+        provide { FakeMac } {
+            let run = ran(["--version"])?
+            assert run.code == 0 && run.stderr.is_empty()
+            let version = run.stdout.trim().replace("cookie-scoop ", "")
+            assert manifest.contains("version: \"$version\"")
+        }
+    }
+}
+
+test "help goes to stdout, and a usage error to stderr with exit 2" {
+    provide { FakeMac } {
+        let help = ran(["--help"])?
+        assert help.code == 0 && help.stderr.is_empty()
+        assert help.stdout.contains("cookie-scoop") && help.stdout.contains("--chromium-browser")
+        let wrong = ran(["--url", "example.com", "--mode", "latest"])?
+        assert wrong.code == 2 && wrong.stdout.is_empty()
+        assert wrong.stderr.contains("Invalid --mode: latest")
+    }
+}
+
+test "prints inline cookies as JSON" {
+    provide { FakeMac } {
+        let run = ran(["--url", "example.com", "--inline-json", SID_JSON])?
+        assert run.code == 0 && run.stderr.is_empty()
+        assert std.json.decode<Extraction>(run.stdout)? == Extraction { cookies: [Cookie { name: "sid", value: "1", domain: .Some("example.com") }] }
+        assert run.stdout.contains("\n  \"cookies\": [")
+    }
+}
+
+test "prints a header value, sorted or in order, with or without repeated names" {
+    provide { FakeMac } {
+        let json = "[{\"name\":\"b\",\"value\":\"2\"},{\"name\":\"a\",\"value\":\"1\"},{\"name\":\"a\",\"value\":\"newer\"}]"
+        let start: Vec<str> = ["--url", "example.com", "--header", "--inline-json", json]
+        for (more, expected) in [("--debug", "a=1; a=newer; b=2\n"), ("--dedupe-by-name", "a=1; b=2\n"), ("--sort=none", "b=2; a=1; a=newer\n")] {
+            let args = start.clone()
+            args.push(more.clone())
+            assert ran(args)?.stdout == expected
+        }
+    }
+}
+
+test "prints the subtree of a domain" {
+    provide { FakeMac } {
+        let run = ran(["--domain", "app.example.com", "--inline-json", subtree_json()])?
+        assert names_of(std.json.decode<Extraction>(run.stdout)?.cookies).contains("child-host")
+        let refused = ran(["--domain", "*.example.com", "--inline-json", SID_JSON])?
+        assert refused.code == 1 && refused.stdout.is_empty()
+        assert refused.stderr == "cookie-scoop: ${Error.InvalidDomain.message()}\n"
+        for blank in [".", ".."] {
+            let refused = ran(["--domain", blank.clone(), "--inline-json", SID_JSON])?
+            assert refused.code == 1 && refused.stdout.is_empty()
+        }
+    }
+}
+
+test "warnings are in the JSON, and on stderr with a header or when asked" {
+    provide { FakeMac } {
+        at_home("/Users/me")
+        let quiet = ran(["--url", "example.com", "--browsers", "safari"])?
+        assert quiet.code == 0 && quiet.stderr.is_empty()
+        assert std.json.decode<Extraction>(quiet.stdout)?.warnings == ["Safari Cookies.binarycookies not found."]
+        for flag in ["--header", "--debug"] {
+            assert ran(["--url", "example.com", "--browsers", "safari", flag.clone()])?.stderr == "warning: Safari Cookies.binarycookies not found.\n"
+        }
+    }
+}
+
+test "an unsupported system is an error with exit 1" {
+    provide { FakeWindows } {
+        let run = ran(["--url", "example.com", "--browsers", "chrome"])?
+        assert run.code == 1 && run.stdout.is_empty()
+        assert run.stderr == "cookie-scoop: ${Error.UnsupportedPlatform.message()}\n"
+    }
+}
+
+test "reads a browser from start to end" {
+    provide { FakeMac } {
+        at_home("/Users/me")
+        replies_with("Brave Safe Storage", "pw\n")
+        chromium_database("/Users/me/Library/Application Support/BraveSoftware/Brave-Browser/Work/Cookies", 24, [
+            ChromiumRow { host: ".example.com", sealed: sealed_on_mac("opened", "pw", "v10", .Some(".example.com")) },
+        ])?
+        let run = ran(["--url", "example.com", "--browsers", "chrome", "--chromium-browser", "brave", "--chrome-profile", "Work", "--header"])?
+        assert run.code == 0 && run.stderr.is_empty() && run.stdout == "sid=opened\n"
+    }
+}

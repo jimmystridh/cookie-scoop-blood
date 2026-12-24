@@ -1,0 +1,145 @@
+namespace cookie_scoop
+
+/// Cookies the caller passed in, and whether they came as a file name.
+priv struct InlineSource {
+    payload: str
+    names_file: bool = false
+}
+
+priv struct InlineRead {
+    result: Extraction = Extraction {}
+    /// Some cookies belonged to a container or partition. Reading a browser instead would replace
+    /// what the caller meant with something else.
+    excluded_isolated: bool = false
+}
+
+/// The given sources, in the order they are tried.
+priv fn inline_sources(options: Options) -> Vec<InlineSource> {
+    let sources: Vec<InlineSource> = []
+    if options.inline_json is .Some(payload) { sources.push(InlineSource { payload: payload.clone() }) }
+    if options.inline_base64 is .Some(payload) { sources.push(InlineSource { payload: payload.clone() }) }
+    if options.inline_file is .Some(payload) { sources.push(InlineSource { payload: payload.clone(), names_file: true }) }
+    sources
+}
+
+/// The wanted cookies in a JSON array or `{"cookies": [..]}`, as text, base64 or a file of either.
+/// They are returned as given: an expired one is not left out.
+priv fn read_inline(inline: InlineSource, filter: Filter) -> InlineRead needs { std.sys.Fs } {
+    let text = inline_text(inline)
+    let records = inline_records(json_from_base64(text) ?? text)
+    let read = InlineRead {}
+    if inline.names_file && records.is_empty() && text == inline.payload {
+        read.result.warnings.push("The inline cookies file could not be read.")
+    }
+    let isolated: u64 = 0
+    let malformed: u64 = 0
+    for record in records {
+        let .Some(name) = text_field(record, "name") else { continue }
+        if !wants_name(filter, name) { continue }
+        if is_isolated(record) {
+            isolated += 1
+            continue
+        }
+        let .Some(cookie) = inline_cookie(record, name) else {
+            malformed += 1
+            continue
+        }
+        if is_inline_in_scope(cookie, filter.scope) { read.result.cookies.push(cookie) }
+    }
+    if isolated != 0 {
+        read.excluded_isolated = true
+        read.result.warnings.push("$isolated inline cookie(s) with partition or container provenance were excluded because replay cannot preserve their isolation context.")
+    }
+    if malformed != 0 { read.result.warnings.push("$malformed malformed inline cookie(s) were skipped.") }
+    read
+}
+
+priv fn inline_text(inline: InlineSource) -> str needs { std.sys.Fs } {
+    let payload = inline.payload
+    if !inline.names_file && !payload.ends_with(".json") && !payload.ends_with(".base64") { return payload.clone() }
+    (try std.sys.Fs.read_text(payload)).ok() ?? payload.clone()
+}
+
+/// The JSON inside standard or URL-safe base64, padded or not. `.None` when it is anything else.
+priv fn json_from_base64(text: str) -> Option<str> {
+    let encoded = text.trim()
+    if encoded.is_empty() { return .None }
+    let (padded, bare) = if encoded.contains("-") || encoded.contains("_") {
+        (std.enc.Base64.Url, std.enc.Base64.UrlNoPad)
+    } else {
+        (std.enc.Base64.Standard, std.enc.Base64.StandardNoPad)
+    }
+    let alphabet = if encoded.ends_with("=") { padded } else { bare }
+    let bytes = match (try std.enc.base64_decode_vec(encoded, alphabet)) {
+        .Ok(decoded) => decoded,
+        .Err(_) => (try std.enc.base64_decode_vec(encoded, padded)).ok()?,
+    }
+    let json = (try std.text.from_utf8(bytes)).ok()?.trim()
+    let _ = (try std.json.Value.parse(json)).ok()?
+    .Some(json)
+}
+
+priv fn inline_records(json: str) -> Vec<std.json.Value> {
+    let root = std.json.Value.parse(json.trim()) catch { std.json.Bad { .. } => return [] }
+    if root.is_array() { return elements(root) }
+    if root.get_view("cookies") is .Some(cookies) && cookies.is_array() { return elements(cookies) }
+    []
+}
+
+priv fn elements(list: std.json.Value) -> Vec<std.json.Value> {
+    let found: Vec<std.json.Value> = []
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(element) { found.push(element.to_owned()) }
+    }
+    found
+}
+
+priv fn text_field(record: std.json.Value, name: str) -> Option<str> { record.get_view(name)?.as_str() }
+
+priv fn bool_field(record: std.json.Value, name: str) -> Option<bool> { record.get_view(name)?.as_bool() }
+
+priv fn is_isolated(record: std.json.Value) -> bool {
+    if record.get_view("partitionKey") is .Some(key) && !key.is_null() { return true }
+    if bool_field(record, "partitionKeyOpaque") == .Some(true) { return true }
+    for name in ["top_frame_site_key", "originAttributes"] {
+        if !(text_field(record, name) ?? "").trim().is_empty() { return true }
+    }
+    let .Some(partitioned) = record.get_view("isPartitionedAttributeSet") else { return false }
+    partitioned.as_bool() == .Some(true) || partitioned.as_i64() == .Some(1) || partitioned.as_str() == .Some("1")
+}
+
+/// The cookie in one record. `.None` without a text value.
+priv fn inline_cookie(record: std.json.Value, name: str) -> Option<Cookie> {
+    let expires: Option<i64> = if record.get_view("expires") is .Some(at) && at.as_f64() is .Some(seconds) {
+        .Some(seconds.to_i64())
+    } else {
+        .None
+    }
+    .Some(Cookie {
+        name: name.clone(),
+        value: text_field(record, "value")?,
+        domain: text_field(record, "domain"),
+        host_only: bool_field(record, "hostOnly"),
+        path: text_field(record, "path"),
+        url: text_field(record, "url"),
+        expires,
+        secure: bool_field(record, "secure"),
+        http_only: bool_field(record, "httpOnly"),
+        same_site: same_site_named(text_field(record, "sameSite") ?? ""),
+        source: inline_origin(record),
+    })
+}
+
+priv fn inline_origin(record: std.json.Value) -> Option<Source> {
+    let source = record.get_view("source")?
+    (try std.json.decode<Source>(source.encode())).ok()
+}
+
+/// A cookie that names no site passes for a URL, where the caller vouches for it, but not for a
+/// domain export.
+priv fn is_inline_in_scope(cookie: Cookie, scope: Scope) -> bool {
+    match first_given([cookie.domain.clone(), host_of(cookie.url ?? "")]) {
+        .Some(domain) => in_scope(scope, domain, cookie.host_only ?? false),
+        .None => scope is .SentTo { .. },
+    }
+}

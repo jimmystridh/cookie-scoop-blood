@@ -1,0 +1,163 @@
+namespace cookie_scoop
+
+/// The cookies a browser would send to any of `urls`, which need a scheme.
+///
+/// What could not be read is a warning in the result. URLs without a host are ignored, and without
+/// any usable one the result is empty.
+pub fn get_cookies(urls: [str], options: Options) -> Extraction needs { Machine } fails { Error } {
+    let origins = origins_of(urls)
+    if origins.is_empty() { return Extraction {} }
+    extract(move sent_to(origins), options)?
+}
+
+/// The cookies stored for `domain` and every domain below it, whichever URL they are sent to.
+///
+/// `domain` is a plain host name. Cookies of its parent domains are not included.
+pub fn get_cookies_for_domain(domain: str, options: Options) -> Extraction needs { Machine } fails { Error } {
+    extract(move .Within(plain_domain(domain)?), options)?
+}
+
+@derive(Copy)
+pub struct HeaderOptions {
+    /// Keeps only the first cookie of each name.
+    pub dedupe_by_name: bool = false
+    /// Keeps the order of `cookies`, instead of sorting by name.
+    pub keep_order: bool = false
+}
+
+/// The value of a `Cookie` header, such as `a=1; b=2`.
+pub fn to_cookie_header(cookies: [Cookie], options: HeaderOptions) -> str {
+    let named: Vec<Cookie> = []
+    for cookie in cookies {
+        if !cookie.name.is_empty() { named.push(cookie.clone()) }
+    }
+    if !options.keep_order { named.sort_by { a, b => std.text.cmp(a.name, b.name) } }
+    let seen: Set<str> = Set.new()
+    let pairs: Vec<str> = []
+    for cookie in named {
+        let first = seen.insert(cookie.name.clone())
+        if first || !options.dedupe_by_name { pairs.push("${cookie.name}=${cookie.value}") }
+    }
+    std.text.join(pairs, "; ")
+}
+
+priv const DEFAULT_BROWSERS: [Browser; 3] = [.Chrome, .Safari, .Firefox]
+
+/// Inline sources win over browsers, and an earlier browser over a later one.
+priv fn extract(move scope: Scope, options: Options) -> Extraction needs { Machine } fails { Error } {
+    let filter = Filter {
+        scope,
+        names: name_set(options.names),
+        include_expired: options.include_expired,
+        now_ms: unix_millis(),
+    }
+    let result = Extraction {}
+    let excluded_isolated = false
+    for source in inline_sources(options) {
+        let InlineRead { result: read, excluded_isolated: excluded } = read_inline(source, filter)
+        excluded_isolated = excluded_isolated || excluded
+        append(mut result, move read)
+        if !result.cookies.is_empty() { return result }
+    }
+    if excluded_isolated { return result }
+    if !(Platform.os() is .MacOs | .Linux) { fail .UnsupportedPlatform }
+    let mode = options.mode ?? Mode.parse(setting("SWEET_COOKIE_MODE") ?? "") ?? .Merge
+    let earlier: Set<CookieIdentity> = Set.new()
+    for browser in chosen_browsers(options) {
+        let Extraction { cookies, warnings } = read_browser(browser, options, filter)?
+        for warning in move warnings { result.warnings.push(move warning) }
+        if mode is .First && !cookies.is_empty() {
+            result.cookies = move cookies
+            return result
+        }
+        let added: Vec<CookieIdentity> = []
+        for cookie in move cookies {
+            let identity = identity_of(cookie)
+            if earlier.contains(identity) { continue }
+            added.push(move identity)
+            result.cookies.push(move cookie)
+        }
+        for identity in move added { let _ = earlier.insert(move identity) }
+    }
+    result
+}
+
+priv fn chosen_browsers(options: Options) -> Vec<Browser> needs { std.sys.Env } {
+    if !options.browsers.is_empty() { return options.browsers.clone() }
+    let listed = setting("SWEET_COOKIE_BROWSERS") ?? setting("SWEET_COOKIE_SOURCES") ?? ""
+    let browsers: Vec<Browser> = []
+    for part in listed.split(",") {
+        for word in std.text.split_whitespace(part) {
+            if Browser.parse(word) is .Some(browser) && !browsers.contains(browser) { browsers.push(browser) }
+        }
+    }
+    if browsers.is_empty() { std.slice.to_vec(DEFAULT_BROWSERS) } else { browsers }
+}
+
+priv fn read_browser(browser: Browser, options: Options, filter: Filter) -> Extraction
+    needs { Machine } fails { Error } {
+    match browser {
+        .Chrome => {
+            let fallback = first_given([options.profile.clone(), setting("SWEET_COOKIE_CHROME_PROFILE")])
+            let request = ChromiumRequest {
+                browser: options.chromium ?? .Chrome,
+                pinned: options.chromium is .Some(_),
+                selectors: selectors(options.chrome_profiles, fallback),
+                timeout_ms: helper_timeout(options),
+            }
+            read_chromium(request, filter)?
+        }
+        .Edge => {
+            let fallback = first_given([
+                options.profile.clone(),
+                setting("SWEET_COOKIE_EDGE_PROFILE"),
+                setting("SWEET_COOKIE_CHROME_PROFILE"),
+            ])
+            let request = ChromiumRequest {
+                browser: .Edge,
+                pinned: true,
+                selectors: selectors(options.edge_profiles, fallback),
+                timeout_ms: helper_timeout(options),
+            }
+            read_chromium(request, filter)?
+        }
+        .Firefox => {
+            let lookups = selectors(options.firefox_profiles, setting("SWEET_COOKIE_FIREFOX_PROFILE"))
+            read_firefox(lookups, options.firefox, filter)
+        }
+        .Safari => read_safari(selectors(options.safari_profiles, .None), filter),
+    }
+}
+
+priv fn helper_timeout(options: Options) -> u64 {
+    let wanted = options.timeout_ms ?? 0
+    if wanted == 0 { DEFAULT_HELPER_TIMEOUT_MS } else { wanted }
+}
+
+/// What makes two cookies the same cookie.
+@derive(Eq, Hash)
+priv struct CookieIdentity {
+    name: str
+    domain: str
+    host_only: bool
+    path: str
+}
+
+priv fn identity_of(cookie: Cookie) -> CookieIdentity {
+    CookieIdentity {
+        name: cookie.name.clone(),
+        domain: bare_domain(cookie.domain ?? ""),
+        host_only: cookie.host_only ?? false,
+        path: (cookie.path ?? "/").clone(),
+    }
+}
+
+/// Keeps the first of each cookie.
+priv fn without_duplicates(move cookies: Vec<Cookie>) -> Vec<Cookie> {
+    let seen: Set<CookieIdentity> = Set.new()
+    let kept: Vec<Cookie> = []
+    for cookie in move cookies {
+        if seen.insert(identity_of(cookie)) { kept.push(move cookie) }
+    }
+    kept
+}

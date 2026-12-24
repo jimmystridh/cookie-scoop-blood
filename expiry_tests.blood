@@ -1,0 +1,18 @@
+namespace cookie_scoop
+
+test "zero and negative expiries are session cookies" {
+    assert unix_expiry(0) is .None
+    assert unix_expiry(-1) is .None
+}
+
+test "an expiry in seconds is kept" {
+    assert unix_expiry(1_700_000_000) == .Some(1_700_000_000)
+}
+
+test "an expiry in milliseconds becomes seconds" {
+    assert unix_expiry(1_700_000_000_000) == .Some(1_700_000_000)
+}
+
+test "an expiry in microseconds since 1601 becomes unix seconds" {
+    assert unix_expiry(13_350_000_000_000_000) == .Some(1_705_526_400)
+}

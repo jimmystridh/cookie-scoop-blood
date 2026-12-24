@@ -1,0 +1,235 @@
+namespace cookie_scoop
+
+priv const SITE: str = "https://chatgpt.com/"
+
+priv fn profile_at(path: str) -> Options {
+    Options { browsers: [.Firefox], firefox_profiles: .Selected([path.clone()]) }
+}
+
+priv fn everything_at(path: str) -> Options {
+    let options = profile_at(path)
+    options.include_expired = true
+    options
+}
+
+test "keeps host scope and leaves out partitioned and container cookies" {
+    provide { FakeMac } {
+        firefox_database("/f/cookies.sqlite", 15, [
+            FirefoxRow { host: "chatgpt.com", value: "host-value" },
+            FirefoxRow { host: ".chatgpt.com", value: "domain-value" },
+            FirefoxRow { host: ".chatgpt.com", name: "container", attributes: "^userContextId=2" },
+            FirefoxRow { host: ".chatgpt.com", name: "partitioned", partitioned: 1 },
+        ])?
+        let read = get_cookies([SITE], everything_at("/f"))?
+        assert values_of(read.cookies) == ["host-value", "domain-value"]
+        assert read.cookies[0].host_only == .Some(true) && read.cookies[1].host_only == .Some(false)
+        assert read.warnings == ["2 Firefox cookie(s) with partition or container provenance were excluded."]
+        assert values_of(get_cookies(["https://sub.chatgpt.com/"], everything_at("/f"))?.cookies) == ["domain-value"]
+    }
+}
+
+test "reads ordinary cookies when the isolation columns are absent" {
+    provide { FakeMac } {
+        run_sql("/f/cookies.sqlite", [
+            "CREATE TABLE moz_cookies (name TEXT, value TEXT, host TEXT, path TEXT, expiry INTEGER)",
+            "INSERT INTO moz_cookies VALUES ('sid', 'value', 'example.com', '/', 9999999999)",
+        ])?
+        let read = get_cookies(["https://example.com/"], everything_at("/f"))?
+        assert read.warnings.is_empty()
+        assert read.cookies.len() == 1 && read.cookies[0].host_only == .Some(true)
+        assert read.cookies[0].same_site is .None
+    }
+}
+
+test "reads every field of a cookie" {
+    provide { FakeMac } {
+        firefox_database("/f/cookies.sqlite", 15, [FirefoxRow { host: ".chatgpt.com", expiry: 9_999_999_999 }])?
+        assert get_cookies([SITE], profile_at("/f"))?.cookies == [Cookie {
+            name: "sid",
+            value: "value",
+            domain: .Some("chatgpt.com"),
+            host_only: .Some(false),
+            path: .Some("/"),
+            expires: .Some(9_999_999_999),
+            secure: .Some(true),
+            http_only: .Some(true),
+            same_site: .Some(.Strict),
+            source: .Some(Source { browser: .Firefox, profile: .Some("f") }),
+        }]
+    }
+}
+
+test "maps SameSite, and gives none for an unset or unknown policy" {
+    provide { FakeMac } {
+        let rows: Vec<FirefoxRow> = []
+        for policy in [0i64, 1i64, 2i64, 256i64, 999i64] {
+            rows.push(FirefoxRow { host: "chatgpt.com", name: "c$policy", expiry: 1_000 - policy, same_site: policy })
+        }
+        firefox_database("/f/cookies.sqlite", 15, rows)?
+        let policies: Vec<Option<SameSite>> = []
+        for cookie in get_cookies([SITE], everything_at("/f"))?.cookies { policies.push(cookie.same_site) }
+        assert policies == [Option.Some(SameSite.None), .Some(.Lax), .Some(.Strict), .None, .None]
+    }
+}
+
+test "drops an impossible far-future expiry but keeps the cookie" {
+    provide { FakeMac } {
+        firefox_database("/f/cookies.sqlite", 15, [FirefoxRow { host: ".chatgpt.com", expiry: 253_402_300_800 }])?
+        let cookies = get_cookies([SITE], everything_at("/f"))?.cookies
+        assert cookies.len() == 1 && cookies[0].expires is .None
+    }
+}
+
+test "filters by name" {
+    provide { FakeMac } {
+        firefox_database("/f/cookies.sqlite", 15, [FirefoxRow { host: ".chatgpt.com", name: "a" }, FirefoxRow { host: ".chatgpt.com", name: "b" }])?
+        let options = everything_at("/f")
+        options.names = ["b"]
+        assert names_of(get_cookies([SITE], options)?.cookies) == ["b"]
+    }
+}
+
+test "a damaged or foreign database is a warning" {
+    provide { FakeMac } {
+        std.sys.Fs.make_dir_all(SCRATCH)?
+        write_file("/f/cookies.sqlite", "broken")?
+        let read = get_cookies([SITE], everything_at("/f"))?
+        assert read.cookies.is_empty() && read.warnings.len() == 1
+        assert read.warnings[0].starts_with("Failed reading Firefox cookies: ")
+        run_sql("/g/cookies.sqlite", ["CREATE TABLE moz_cookies (name TEXT, host TEXT)"])?
+        assert get_cookies([SITE], everything_at("/g"))?.warnings == ["Failed reading Firefox cookies: no such table or column"]
+        run_sql("/h/cookies.sqlite", ["CREATE TABLE moz_cookies (name TEXT, host TEXT, expiry INTEGER)"])?
+        assert get_cookies([SITE], everything_at("/h"))?.warnings == ["Failed reading Firefox cookies: no such column: value"]
+    }
+}
+
+test "one malformed row does not hide the others" {
+    provide { FakeMac } {
+        firefox_database("/f/cookies.sqlite", 15, [FirefoxRow { host: "chatgpt.com" }])?
+        run_sql("/f/cookies.sqlite", ["INSERT INTO moz_cookies (name, value, host, path, expiry) VALUES ('blob', x'00ff', 'chatgpt.com', '/', 0)"])?
+        let read = get_cookies([SITE], everything_at("/f"))?
+        assert names_of(read.cookies) == ["sid"]
+        assert read.warnings == ["1 malformed Firefox cookie row(s) were skipped."]
+    }
+}
+
+test "reads expiries in the unit of each schema version" {
+    for (version, factor) in [(15i64, 1i64), (16i64, 1_000i64), (17i64, 1_000i64)] {
+        provide { FakeMac } {
+            let now: i64 = 2_000_000_000
+            std.sys.Clock.Test.advance(std.time.millis(now * 1_000 + 500))
+            let late = if factor == 1_000 { 999i64 } else { 0i64 }
+            firefox_database("/f/cookies.sqlite", version, [
+                FirefoxRow { host: "example.com", name: "expired", expiry: (now - 3_600) * factor },
+                FirefoxRow { host: "example.com", name: "valid", expiry: (now + 3_600) * factor + late },
+            ])?
+            let current = get_cookies(["https://example.com/"], profile_at("/f"))?
+            assert current.warnings.is_empty()
+            assert names_of(current.cookies) == ["valid"]
+            assert current.cookies[0].expires == .Some(now + 3_600)
+            let every = get_cookies(["https://example.com/"], everything_at("/f"))?.cookies
+            assert names_of(every) == ["valid", "expired"]
+            assert every[1].expires == .Some(now - 3_600)
+        }
+    }
+}
+
+test "keeps session cookies and holds to the millisecond and to the year 9999" {
+    provide { FakeMac } {
+        let now: i64 = 2_000_000_000_500
+        std.sys.Clock.Test.advance(std.time.millis(now))
+        firefox_database("/f/cookies.sqlite", 16, [
+            FirefoxRow { host: "example.com", name: "session", expiry: 0 },
+            FirefoxRow { host: "example.com", name: "at-now", expiry: now },
+            FirefoxRow { host: "example.com", name: "after-now", expiry: now + 1 },
+            FirefoxRow { host: "example.com", name: "year-9999", expiry: 253_402_300_799_999 },
+            FirefoxRow { host: "example.com", name: "year-10000", expiry: 253_402_300_800_000 },
+        ])?
+        let read = get_cookies(["https://example.com/"], profile_at("/f"))?
+        assert read.warnings.is_empty()
+        assert names_of(read.cookies) == ["year-10000", "year-9999", "after-now", "session"]
+        let ends: Vec<Option<i64>> = []
+        for cookie in read.cookies { ends.push(cookie.expires) }
+        assert ends == [Option.None<i64>, .Some(253_402_300_799), .Some(2_000_000_000), .None]
+    }
+}
+
+test "filters and normalizes modern expiry with many origins" {
+    provide { FakeMac } {
+        let now: i64 = 1_800_000_000
+        std.sys.Clock.Test.advance(std.time.seconds(now))
+        firefox_database("/f/renamed.db", 16, [
+            FirefoxRow { host: ".example.test", name: "future", expiry: (now + 3_600) * 1_000 },
+            FirefoxRow { host: ".example.test", name: "expired", expiry: (now - 3_600) * 1_000 },
+            FirefoxRow { host: "example.test", name: "host" },
+            FirefoxRow { host: ".example.test", name: "container", attributes: "^userContextId=1" },
+            FirefoxRow { host: ".example.test", name: "partitioned", partitioned: 1 },
+            FirefoxRow { host: ".example.test", name: "out_of_range", expiry: 253_402_300_800_000 },
+        ])?
+        let urls: Vec<str> = ["https://child.example.test"]
+        for i in 0..1_200 { urls.push("https://origin$i.test/") }
+        let read = get_cookies(urls, profile_at("/f/renamed.db"))?
+        assert names_of(read.cookies) == ["out_of_range", "future"]
+        assert read.cookies[0].expires is .None
+        assert read.cookies[1].expires == .Some(now + 3_600) && read.cookies[1].host_only == .Some(false)
+        assert read.warnings == ["2 Firefox cookie(s) with partition or container provenance were excluded."]
+        assert names_of(get_cookies(urls, everything_at("/f/renamed.db"))?.cookies) == ["out_of_range", "future", "expired"]
+    }
+}
+
+test "keeps distinct profiles apart, reads one named twice once, and preserves legacy expiry" {
+    provide { FakeMac } {
+        for folder in ["cookies.sqlite", "second"] {
+            firefox_database("/f/$folder/cookies.sqlite", 15, [FirefoxRow { host: "example.test", name: "same", expiry: 2_500_000_000 }])?
+        }
+        let options = profile_at("/f/cookies.sqlite")
+        options.firefox_profiles = .Selected(["/f/cookies.sqlite", "/f/cookies.sqlite/cookies.sqlite", "/f/second"])
+        let cookies = get_cookies(["https://example.test"], options)?.cookies
+        assert cookies.len() == 2
+        for cookie in cookies { assert cookie.expires == .Some(2_500_000_000) }
+        assert profiles_of(cookies) == ["cookies.sqlite", "second"]
+    }
+}
+
+test "a database made by SQLite is read with its log and left as it was" {
+    provide { std.sys.SystemFs } {
+        let database = fixture("firefox-live/cookies.sqlite")?
+        let log = fixture("firefox-live/cookies.sqlite-wal")?
+        let idle = fixture("firefox-idle/cookies.sqlite")?
+        provide { FakeMac } {
+            std.sys.Fs.make_dir_all(SCRATCH)?
+            write_bytes("/live/cookies.sqlite", database)?
+            write_bytes("/live/cookies.sqlite-wal", log)?
+            write_bytes("/idle/cookies.sqlite", idle)?
+            let names = names_of(get_cookies(["https://example.com/"], profile_at("/live"))?.cookies)
+            names.sort()
+            assert names == ["newest", "settled"]
+            let read = get_cookies(["https://example.com/"], profile_at("/idle"))?
+            assert read.warnings.is_empty() && !read.cookies.is_empty()
+            assert read.cookies[0].expires == .Some(4_102_444_800) && read.cookies[0].same_site == .Some(.Lax)
+            assert std.sys.Fs.read("/live/cookies.sqlite")? == database && std.sys.Fs.read("/live/cookies.sqlite-wal")? == log
+            assert std.sys.Fs.list("/idle")?.len() == 1 && std.sys.Fs.list(SCRATCH)?.is_empty()
+        }
+    }
+}
+
+test "every build keeps the stored cookie scope" {
+    for build in FirefoxBuild.all() {
+        provide { FakeMac } {
+            firefox_database("/f/cookies.sqlite", 15, [
+                FirefoxRow { host: ".example.com", name: "domain" },
+                FirefoxRow { host: "example.com", name: "host" },
+                FirefoxRow { host: ".sub.example.com", name: "sub-domain" },
+                FirefoxRow { host: "sub.example.com", name: "sub-host" },
+            ])?
+            let options = profile_at("/f")
+            options.firefox = .Some(build)
+            let cookies = get_cookies_for_domain("example.com", options)?.cookies
+            assert cookies.len() == 4
+            for cookie in cookies {
+                assert cookie.domain == .Some(if cookie.name.starts_with("sub-") { "sub.example.com" } else { "example.com" })
+                assert cookie.host_only == .Some(!cookie.name.ends_with("domain"))
+            }
+        }
+    }
+}

@@ -1,0 +1,357 @@
+namespace cookie_scoop
+
+priv const CHAT: str = "https://chatgpt.com/"
+priv const INLINE: str = "{\"cookies\":[{\"name\":\"inline\",\"value\":\"1\",\"domain\":\"chatgpt.com\",\"path\":\"/\"}]}"
+
+priv fn plain_cookie(name: str, value: str) -> ChromiumRow {
+    ChromiumRow { host: ".chatgpt.com", name: name.clone(), value: value.clone() }
+}
+
+/// Chrome with the cookies `chrome` and `dup`, Firefox with `firefox` and `dup`, and nothing else.
+priv fn two_browsers() needs { std.sys.Fs, std.sys.Env.TestControl } fails { bsqlite.Error, std.sys.IoError } {
+    at_home("/Users/me")
+    chromium_database("$MAC_CHROME/Default/Cookies", 24, [plain_cookie("chrome", "c"), plain_cookie("dup", "from-chrome")])?
+    firefox_database("/Users/me/Library/Application Support/Firefox/Profiles/abc.default-release/cookies.sqlite", 15, [
+        FirefoxRow { host: ".chatgpt.com", name: "firefox", value: "f", expiry: 2 },
+        FirefoxRow { host: ".chatgpt.com", name: "dup", value: "from-firefox", expiry: 1 },
+    ])?
+}
+
+test "inline cookies come first, filtered by name, and no browser is read" {
+    provide { FakeMac } {
+        two_browsers()?
+        let options = Options { names: ["inline", "chrome"], inline_json: .Some(INLINE), browsers: [.Chrome, .Firefox, .Safari] }
+        assert get_cookies([CHAT], options)? == Extraction { cookies: [Cookie { name: "inline", value: "1", domain: .Some("chatgpt.com"), path: .Some("/") }] }
+    }
+}
+
+test "inline sources are tried in order until one yields cookies" {
+    provide { FakeMac } {
+        write_file("/in/cookies.json", INLINE)?
+        let options = Options { inline_json: .Some("{\"cookies\":[]}"), inline_base64: .Some(std.enc.base64_str(INLINE, .Standard)), browsers: [.Chrome] }
+        assert names_of(get_cookies([CHAT], options)?.cookies) == ["inline"]
+        options.inline_base64 = .None
+        options.inline_file = .Some("/in/cookies.json")
+        assert names_of(get_cookies([CHAT], options)?.cookies) == ["inline"]
+    }
+}
+
+test "inline scope is preserved and isolation excluded through the public API" {
+    provide { FakeMac } {
+        let json = "{\"cookies\":[{\"name\":\"sid\",\"value\":\"host-value\",\"domain\":\"chatgpt.com\",\"hostOnly\":true},{\"name\":\"sid\",\"value\":\"domain-value\",\"domain\":\"chatgpt.com\",\"hostOnly\":false},{\"name\":\"isolated\",\"value\":\"excluded-value\",\"domain\":\"chatgpt.com\",\"partitionKey\":{\"topLevelSite\":\"https://example.com\"}}]}"
+        let options = Options { inline_json: .Some(json) }
+        let exact = get_cookies([CHAT], options)?
+        let subdomain = get_cookies(["https://sub.chatgpt.com/"], options)?
+        assert values_of(exact.cookies) == ["host-value", "domain-value"]
+        assert values_of(subdomain.cookies) == ["domain-value"]
+        assert exact.warnings == ["1 $ISOLATION_WARNING"] && subdomain.warnings == exact.warnings
+    }
+}
+
+test "no browser is read after isolated inline cookies were excluded, but another inline source is" {
+    for marker in ["\"partitionKey\":{\"topLevelSite\":\"https://example.com\"}", "\"partitionKeyOpaque\":true", "\"partitionKey\":null,\"partitionKeyOpaque\":true"] {
+        provide { FakeMac } {
+            two_browsers()?
+            let options = Options { inline_json: .Some("[{\"name\":\"partitioned\",\"value\":\"redacted\",\"domain\":\"chatgpt.com\",$marker}]"), browsers: [.Chrome] }
+            assert get_cookies([CHAT], options)? == Extraction { warnings: ["1 $ISOLATION_WARNING"] }
+            options.inline_base64 = .Some(std.enc.base64_str(INLINE, .Standard))
+            assert names_of(get_cookies([CHAT], options)?.cookies) == ["inline"]
+        }
+    }
+}
+
+test "a URL without an origin gives nothing, whatever the sources hold" {
+    provide { FakeMac } {
+        two_browsers()?
+        for url in ["file:///etc/hosts", "about:blank", "not a url", ""] {
+            assert get_cookies([url.clone()], Options { inline_json: .Some(INLINE) })? == Extraction {}
+            assert get_cookies([url.clone()], Options { browsers: [.Chrome] })? == Extraction {}
+        }
+        assert get_cookies([], Options {})? == Extraction {}
+    }
+}
+
+test "a host-only inline cookie does not reach a child host" {
+    provide { FakeMac } {
+        let options = Options { browsers: [.Firefox], inline_json: .Some("[{\"name\":\"inline\",\"value\":\"v\",\"domain\":\"example.test\",\"hostOnly\":true}]") }
+        assert get_cookies(["https://child.example.test"], options)?.cookies.is_empty()
+        assert names_of(get_cookies(["https://example.test"], options)?.cookies) == ["inline"]
+    }
+}
+
+test "SWEET_COOKIE_BROWSERS chooses the browsers when none are given" {
+    provide { FakeMac } {
+        two_browsers()?
+        std.sys.Env.Test.set("SWEET_COOKIE_MODE", "merge")
+        std.sys.Env.Test.set("SWEET_COOKIE_BROWSERS", "firefox, chrome")
+        let options = Options { include_expired: true }
+        assert names_of(get_cookies([CHAT], options)?.cookies) == ["firefox", "dup", "chrome"]
+        std.sys.Env.Test.set("SWEET_COOKIE_BROWSERS", "firefox, nope")
+        std.sys.Env.Test.set("SWEET_COOKIE_MODE", "nope")
+        assert names_of(get_cookies([CHAT], options)?.cookies) == ["firefox", "dup"]
+        options.browsers = [.Chrome]
+        assert names_of(get_cookies([CHAT], options)?.cookies) == ["chrome", "dup"]
+    }
+}
+
+test "without a choice Chrome, Safari and Firefox are read, in that order" {
+    provide { FakeMac } {
+        two_browsers()?
+        write_bytes("/Users/me/Library/Cookies/Cookies.binarycookies", safari_file([SafariRecord { name: "safari", site: ".chatgpt.com" }]))?
+        for listed in ["", "nope", " , "] {
+            std.sys.Env.Test.set("SWEET_COOKIE_BROWSERS", listed)
+            assert names_of(get_cookies([CHAT], Options { include_expired: true })?.cookies) == ["chrome", "dup", "safari", "firefox"]
+        }
+    }
+}
+
+test "Edge takes its profile from its own variable, and falls back to Chrome's" {
+    provide { FakeMac } {
+        at_home("/Users/me")
+        let root = "/Users/me/Library/Application Support/Microsoft Edge"
+        for profile in ["Default", "Profile 7", "Profile 8"] {
+            chromium_database("$root/$profile/Cookies", 24, [plain_cookie("edge", profile)])?
+        }
+        std.sys.Env.Test.set("SWEET_COOKIE_SOURCES", "edge")
+        assert values_of(get_cookies([CHAT], Options {})?.cookies) == ["Default"]
+        std.sys.Env.Test.set("SWEET_COOKIE_CHROME_PROFILE", "Profile 7")
+        assert values_of(get_cookies([CHAT], Options {})?.cookies) == ["Profile 7"]
+        std.sys.Env.Test.set("SWEET_COOKIE_EDGE_PROFILE", "Profile 8")
+        assert values_of(get_cookies([CHAT], Options {})?.cookies) == ["Profile 8"]
+        assert values_of(get_cookies([CHAT], Options { profile: .Some("Default") })?.cookies) == ["Default"]
+        assert values_of(get_cookies([CHAT], Options { profile: .Some("Default"), edge_profiles: .Selected(["Profile 7"]) })?.cookies) == ["Profile 7"]
+    }
+}
+
+test "every selected Chrome profile is read, and equal names from different profiles are kept" {
+    provide { FakeMac } {
+        at_home("/Users/me")
+        chromium_database("$MAC_CHROME/Personal/Cookies", 24, [plain_cookie("sid", "personal-value"), plain_cookie("personal", "1")])?
+        chromium_database("$MAC_CHROME/Work/Cookies", 24, [plain_cookie("sid", "work-value"), plain_cookie("work", "1")])?
+        let options = Options { browsers: [.Chrome], chrome_profiles: .Selected(["Personal", " Work ", "", "Personal"]) }
+        let cookies = get_cookies([CHAT], options)?.cookies
+        assert values_of(cookies) == ["personal-value", "1", "work-value", "1"]
+        assert profiles_of(cookies) == ["Personal", "Personal", "Work", "Work"]
+        assert (cookies[2].source ?? Source { browser: .Edge }).store_id == .Some("$MAC_CHROME/Work/Cookies")
+    }
+}
+
+test "a profile named All is a profile, not every profile" {
+    provide { FakeMac } {
+        at_home("/Users/me")
+        chromium_database("$MAC_CHROME/All/Cookies", 24, [plain_cookie("a", "all")])?
+        chromium_database("$MAC_CHROME/Default/Cookies", 24, [plain_cookie("a", "default")])?
+        assert values_of(get_cookies([CHAT], Options { browsers: [.Chrome], chrome_profiles: .Selected(["All"]) })?.cookies) == ["all"]
+        assert get_cookies([CHAT], Options { browsers: [.Chrome], chrome_profiles: .All })?.cookies.len() == 2
+    }
+}
+
+test "merging keeps the first browser's copy of a cookie" {
+    provide { FakeMac } {
+        two_browsers()?
+        let options = Options { browsers: [.Chrome, .Firefox], include_expired: true }
+        assert values_of(get_cookies([CHAT], options)?.cookies) == ["c", "from-chrome", "f"]
+        options.browsers = [.Firefox, .Chrome]
+        assert values_of(get_cookies([CHAT], options)?.cookies) == ["f", "from-firefox", "c"]
+    }
+}
+
+test "cookies of several profiles survive, and a later browser does not add their duplicates" {
+    provide { FakeMac } {
+        at_home("/Users/me")
+        for (profile, value) in [("Personal", "personal"), ("Work", "work")] {
+            chromium_database("$MAC_CHROME/$profile/Cookies", 24, [plain_cookie("sid", value)])?
+        }
+        write_bytes("/Users/me/Library/Cookies/Cookies.binarycookies", safari_file([SafariRecord { site: ".chatgpt.com", value: "safari" }]))?
+        let options = Options { browsers: [.Chrome, .Safari], chrome_profiles: .Selected(["Personal", "Work"]), include_expired: true }
+        assert values_of(get_cookies([CHAT], options)?.cookies) == ["personal", "work"]
+    }
+}
+
+test "the first mode returns the first browser that has cookies, with the warnings so far" {
+    provide { FakeMac } {
+        two_browsers()?
+        let options = Options { mode: .Some(.First), browsers: [.Safari, .Firefox, .Chrome], include_expired: true }
+        let read = get_cookies([CHAT], options)?
+        assert names_of(read.cookies) == ["firefox", "dup"]
+        assert read.warnings == ["Safari Cookies.binarycookies not found."]
+    }
+}
+
+test "large origin lists do not broaden the cookie scope" {
+    provide { FakeMac } {
+        chromium_database("/p/Cookies", 24, [
+            ChromiumRow { host: "h0.example.com", name: "first", value: "v" },
+            ChromiumRow { host: "h1199.example.com", name: "last", value: "v" },
+            ChromiumRow { host: ".example.com", name: "parent", value: "v" },
+            ChromiumRow { host: "other.example.com", name: "unrequested", value: "v" },
+        ])?
+        firefox_database("/p/cookies.sqlite", 15, [
+            FirefoxRow { host: "h0.example.com", name: "first" },
+            FirefoxRow { host: "h1199.example.com", name: "last" },
+            FirefoxRow { host: ".example.com", name: "parent" },
+            FirefoxRow { host: "other.example.com", name: "unrequested" },
+        ])?
+        for browser in [Browser.Chrome, Browser.Firefox] {
+            for (count, expected) in [(200u64, 2u64), (1_200u64, 3u64)] {
+                let urls: Vec<str> = []
+                for i in 0..count { urls.push("https://h$i.example.com/") }
+                let options = Options { browsers: [browser], chrome_profiles: .Selected(["/p/Cookies"]), firefox_profiles: .Selected(["/p"]) }
+                let read = get_cookies(urls, options)?
+                assert read.warnings.is_empty()
+                let names = names_of(read.cookies)
+                assert names.len() == expected && !names.contains("unrequested")
+            }
+        }
+    }
+}
+
+priv const SUBTREE: [(str, str); 7] = [
+    ("root-host", "app.example.com"), ("root-domain", ".app.example.com"), ("child-host", "auth.app.example.com"),
+    ("child-domain", ".auth.app.example.com"), ("parent", ".example.com"), ("sibling", "other.example.com"),
+    ("suffix", "notapp.example.com"),
+]
+
+test "a domain export returns the subtree without widening its scope" {
+    provide { FakeMac } {
+        std.sys.Clock.Test.advance(std.time.seconds(1_700_000_000))
+        let chromium: Vec<ChromiumRow> = []
+        let firefox: Vec<FirefoxRow> = []
+        for (name, host) in SUBTREE {
+            chromium.push(ChromiumRow { host: host.clone(), name: name.clone(), value: "synthetic", path: "/private" })
+            firefox.push(FirefoxRow { host: host.clone(), name: name.clone(), path: "/private" })
+        }
+        chromium.push(ChromiumRow { host: "app.example.com", name: "expired", value: "synthetic", expires: 1 })
+        chromium.push(ChromiumRow { host: "app.example.com", name: "partitioned", value: "synthetic", partition: "https://example.org" })
+        firefox.push(FirefoxRow { host: "app.example.com", name: "expired", expiry: 1 })
+        firefox.push(FirefoxRow { host: "app.example.com", name: "partitioned", attributes: "^userContextId=1" })
+        chromium_database("/p/Cookies", 24, chromium)?
+        firefox_database("/p/cookies.sqlite", 16, firefox)?
+        for browser in [Browser.Chrome, Browser.Firefox] {
+            let options = Options { browsers: [browser], chrome_profiles: .Selected(["/p/Cookies"]), firefox_profiles: .Selected(["/p"]) }
+            let read = get_cookies_for_domain("app.example.com", options)?
+            let names = names_of(read.cookies)
+            names.sort()
+            assert names == ["child-domain", "child-host", "root-domain", "root-host"]
+            assert read.warnings.len() == 1 && read.warnings[0].contains("partition")
+            for cookie in read.cookies {
+                assert cookie.path == .Some("/private") && cookie.secure == .Some(true) && cookie.http_only == .Some(true)
+                assert cookie.host_only == .Some(cookie.name.ends_with("host"))
+                assert cookie.domain == .Some(if cookie.name.starts_with("child") { "auth.app.example.com" } else { "app.example.com" })
+            }
+            options.include_expired = true
+            assert names_of(get_cookies_for_domain("app.example.com", options)?.cookies).contains("expired")
+            options.names = ["child-host"]
+            assert names_of(get_cookies_for_domain("app.example.com", options)?.cookies) == ["child-host"]
+        }
+    }
+}
+
+priv fn subtree_json() -> str {
+    let rows: Vec<str> = []
+    for (name, host) in SUBTREE {
+        rows.push("{\"name\":\"$name\",\"value\":\"synthetic\",\"domain\":\"$host\",\"hostOnly\":${!host.starts_with(".")}}")
+    }
+    rows.push("{\"name\":\"no-scope\",\"value\":\"synthetic\"}")
+    rows.push("{\"name\":\"url-child\",\"value\":\"synthetic\",\"url\":\"https://assets.app.example.com\",\"hostOnly\":true}")
+    rows.push("{\"name\":\"partitioned\",\"value\":\"synthetic\",\"domain\":\"app.example.com\",\"partitionKey\":\"https://example.org\"}")
+    "[${std.text.join(rows, ",")}]"
+}
+
+test "an inline domain export leaves out parents, siblings and cookies without a site" {
+    provide { FakeMac } {
+        let options = Options { inline_json: .Some(subtree_json()) }
+        let read = get_cookies_for_domain(".APP.example.com.", options)?
+        assert names_of(read.cookies) == ["root-host", "root-domain", "child-host", "child-domain", "url-child"]
+        assert read.cookies[1].domain == .Some(".app.example.com")
+        assert read.warnings == ["1 $ISOLATION_WARNING"]
+        assert names_of(get_cookies(["https://app.example.com"], options)?.cookies) == ["root-host", "root-domain", "parent", "no-scope"]
+        options.names = ["child-host"]
+        assert names_of(get_cookies_for_domain("app.example.com", options)?.cookies) == ["child-host"]
+    }
+}
+
+test "an international domain matches its ASCII form" {
+    provide { FakeMac } {
+        let options = Options { inline_json: .Some("[{\"name\":\"idn\",\"value\":\"v\",\"domain\":\"xn--bcher-kva.example\"}]") }
+        assert names_of(get_cookies_for_domain("bücher.example", options)?.cookies) == ["idn"]
+    }
+}
+
+test "an invalid domain is refused before a browser is read" {
+    provide { FakeMac } {
+        for domain in ["", "https://example.com", "*.example.com", " . "] {
+            assert (try get_cookies_for_domain(domain, Options { inline_json: .Some(INLINE) })).err() == .Some(Error.InvalidDomain)
+        }
+        assert Error.InvalidDomain.message().contains("hostname")
+    }
+}
+
+test "SQL wildcards and quotes in a stored host are matched literally" {
+    provide { FakeMac } {
+        let hosts: Vec<str> = ["example.com", ".example.com", "sub.example.com", "axb.test", "a%b.test", "a_b.test", "ab.test"]
+        let chromium: Vec<ChromiumRow> = []
+        let firefox: Vec<FirefoxRow> = []
+        for host in hosts {
+            chromium.push(ChromiumRow { host: host.clone(), name: host.clone(), value: "synthetic" })
+            firefox.push(FirefoxRow { host: host.clone(), name: host.clone() })
+        }
+        chromium_database("/p/Cookies", 23, chromium)?
+        firefox_database("/p/cookies.sqlite", 15, firefox)?
+        for browser in [Browser.Chrome, Browser.Firefox] {
+            let options = Options { browsers: [browser], chrome_profiles: .Selected(["/p/Cookies"]), firefox_profiles: .Selected(["/p"]) }
+            assert get_cookies_for_domain(" .EXAMPLE.com \n", options)?.cookies.len() == 3
+            assert names_of(get_cookies_for_domain("ab.test", options)?.cookies) == ["ab.test"]
+            assert names_of(get_cookies(["https://a_b.test/"], options)?.cookies) == ["a_b.test"]
+        }
+    }
+}
+
+test "browser stores on an unsupported system are a typed error, and inline cookies still work" {
+    provide { FakeWindows } {
+        for browser in [Browser.Chrome, Browser.Edge, Browser.Firefox, Browser.Safari] {
+            assert (try get_cookies([CHAT], Options { browsers: [browser] })).err() == .Some(Error.UnsupportedPlatform)
+        }
+        assert names_of(get_cookies([CHAT], Options { inline_json: .Some(INLINE) })?.cookies) == ["inline"]
+        assert Error.UnsupportedPlatform.message().contains("macOS and Linux")
+    }
+}
+
+test "warnings never hold a cookie value or a password" {
+    provide { FakeMac } {
+        at_home("/Users/me")
+        let secret = "s3cret-value"
+        replies_with("security", "wrong-s3cret-password\n")
+        let sealed = sealed_on_mac(secret, "right-password", "v10", .Some(".chatgpt.com"))
+        chromium_database("$MAC_CHROME/Default/Cookies", 24, [
+            ChromiumRow { host: ".chatgpt.com", sealed },
+            ChromiumRow { host: ".chatgpt.com", name: "p", value: secret.clone(), partition: "https://other.test" },
+        ])?
+        run_sql("$MAC_CHROME/Default/Cookies", ["INSERT INTO cookies VALUES ('.chatgpt.com', 'n', '', '$secret', '/', 0, 1, 1, 2, '')"])?
+        let profile = "/Users/me/Library/Application Support/Firefox/Profiles/a.default-release"
+        firefox_database("$profile/cookies.sqlite", 15, [FirefoxRow { host: ".chatgpt.com", value: secret.clone(), partitioned: 1 }])?
+        write_file("$profile/sessionstore.jsonlz4", secret)?
+        write_file("/Users/me/Library/Cookies/Cookies.binarycookies", secret)?
+        let options = Options { inline_json: .Some("[{\"name\":\"x\",\"domain\":\"chatgpt.com\",\"value\":{\"v\":\"$secret\"}}]") }
+        let read = get_cookies([CHAT], options)?
+        assert read.cookies.is_empty()
+        assert read.warnings.len() == 7
+        for warning in read.warnings { assert !warning.contains("s3cret") && !warning.contains("password") }
+    }
+}
+
+test "a header sorts by name and can drop repeated names" {
+    let cookies: Vec<Cookie> = [Cookie { name: "b", value: "2" }, Cookie { name: "a", value: "1" }, Cookie { name: "a", value: "ignored" }, Cookie { name: "", value: "nameless" }]
+    assert to_cookie_header(cookies, HeaderOptions { dedupe_by_name: true }) == "a=1; b=2"
+    assert to_cookie_header(cookies, HeaderOptions {}) == "a=1; a=ignored; b=2"
+    assert to_cookie_header(cookies, HeaderOptions { keep_order: true }) == "b=2; a=1; a=ignored"
+    assert to_cookie_header([], HeaderOptions {}) == ""
+}
+
+test "a result encodes to the JSON the sources print" {
+    let cookie = Cookie { name: "n", value: "v", host_only: .Some(true), http_only: .Some(false), same_site: .Some(.Lax), source: .Some(Source { browser: .Chrome, store_id: .Some("/db") }) }
+    let result = Extraction { cookies: [cookie], warnings: ["w"] }
+    let json = std.json.encode(result)
+    assert json == "{\"cookies\":[{\"name\":\"n\",\"value\":\"v\",\"hostOnly\":true,\"httpOnly\":false,\"sameSite\":\"Lax\",\"source\":{\"browser\":\"chrome\",\"storeId\":\"/db\"}}],\"warnings\":[\"w\"]}"
+    assert std.json.decode<Extraction>(json)? == result
+}

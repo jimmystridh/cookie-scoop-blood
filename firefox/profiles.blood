@@ -1,0 +1,82 @@
+namespace cookie_scoop
+
+priv const FIREFOX_DATABASE: str = "cookies.sqlite"
+
+/// The databases one lookup finds. `build` narrows it to the profiles of one channel.
+priv fn firefox_databases(selector: Selector, build: Option<FirefoxBuild>) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Env, Platform } {
+    if selector is .Named(name) {
+        let explicit = expand_home(name)
+        if is_file(explicit) { return [explicit] }
+        if looks_like_path(name) {
+            let database = std.path.join(explicit, FIREFOX_DATABASE)
+            return if is_file(database) { [database] } else { [] }
+        }
+    }
+    let databases: Vec<str> = []
+    for root in firefox_roots(build) {
+        if selector is .Named(name) {
+            let database = std.path.join(root, "$name/$FIREFOX_DATABASE")
+            if is_file(database) { return [database] }
+            continue
+        }
+        let found = firefox_profiles(root, build)
+        if selector is .All {
+            for database in found { databases.push(database.clone()) }
+        } else if preferred_profile(found) is .Some(database) {
+            return [database]
+        }
+    }
+    databases
+}
+
+/// The databases in a profile folder, by profile name.
+priv fn firefox_profiles(root: str, build: Option<FirefoxBuild>) -> Vec<str> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => return [] }
+    let names: Vec<str> = []
+    for entry in entries { names.push(entry.name.clone()) }
+    names.sort()
+    let databases: Vec<str> = []
+    for name in names {
+        let directory = std.path.join(root, name)
+        let database = std.path.join(directory, FIREFOX_DATABASE)
+        if !is_file(database) { continue }
+        if build is .Some(wanted) && !owns_profile(wanted, directory) { continue }
+        databases.push(database)
+    }
+    databases
+}
+
+/// The profile Firefox opens by default: `default-release`, else the first.
+priv fn preferred_profile(databases: [str]) -> Option<str> {
+    for database in databases {
+        if (profile_of(database) ?? "").contains("default-release") { return .Some(database.clone()) }
+    }
+    if databases.is_empty() { .None } else { .Some(databases[0].clone()) }
+}
+
+/// The name of the folder that holds the database.
+priv fn profile_of(database: str) -> Option<str> { file_name((try std.path.parent(database)).ok() ?? "") }
+
+priv fn firefox_roots(build: Option<FirefoxBuild>) -> Vec<str> needs { std.sys.Env, Platform } {
+    let .Some(home) = home_directory() else { return [] }
+    let zen = build is .Some(.Zen)
+    match Platform.os() {
+        .MacOs => {
+            let folder = if zen { "zen" } else { "Firefox" }
+            [std.path.join(home, "Library/Application Support/$folder/Profiles")]
+        }
+        .Linux => if zen { [] } else { linux_firefox_roots(home) },
+        _ => [],
+    }
+}
+
+priv fn linux_firefox_roots(home: str) -> Vec<str> needs { std.sys.Env } {
+    [
+        std.path.join(linux_config_directory(home), "mozilla/firefox"),
+        std.path.join(home, ".mozilla/firefox"),
+        std.path.join(home, "snap/firefox/common/.mozilla/firefox"),
+        std.path.join(home, ".var/app/org.mozilla.firefox/.mozilla/firefox"),
+        std.path.join(home, ".var/app/org.mozilla.firefox/config/mozilla/firefox"),
+    ]
+}

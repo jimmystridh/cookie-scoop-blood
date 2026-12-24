@@ -1,0 +1,159 @@
+/// The two primitives of Chromium's cookie encryption that `std.crypto` 0.0.22 does not offer:
+/// PBKDF2-HMAC-SHA1 (RFC 8018) and AES-128-CBC decryption (FIPS 197, SP 800-38A) with strict
+/// PKCS#7 padding. They read files the user already owns. They are not constant-time.
+namespace cookie_scoop
+
+priv const SHA1_LEN: u64 = 20
+priv const AES_BLOCK_LEN: u64 = 16
+priv const AES128_KEY_LEN: u64 = 16
+priv const AES128_ROUNDS: u64 = 10
+priv const AES128_SCHEDULE_LEN: u64 = 176
+
+@derive(Copy, Eq)
+priv struct BadCiphertext {}
+
+/// The first `len` bytes PBKDF2-HMAC-SHA1 derives.
+priv fn pbkdf2_hmac_sha1(password: [u8], salt: [u8], iterations: u32, len: u64) -> Vec<u8> {
+    let derived: Vec<u8> = Vec.with_capacity(len + SHA1_LEN)
+    let block: u32 = 1
+    while derived.len() < len {
+        let seed = std.slice.to_vec(salt)
+        seed.push_u32_be(block)
+        let round = std.crypto.hmac_sha1(password, seed)
+        let mixed = round
+        for _ in 1..iterations {
+            round = std.crypto.hmac_sha1(password, round)
+            for i in 0..SHA1_LEN { mixed[i] = mixed[i] ^ round[i] }
+        }
+        derived.push_bytes(mixed)
+        block += 1
+    }
+    derived.truncate(len)
+    derived
+}
+
+/// Decrypts AES-128-CBC and removes its PKCS#7 padding.
+priv fn open_aes128_cbc(key: [u8], iv: [u8], sealed: [u8]) -> Vec<u8> fails { BadCiphertext } {
+    let plain = decrypt_aes128_cbc(key, iv, sealed)?
+    without_padding(move plain)?
+}
+
+/// Decrypts whole AES-128-CBC blocks and keeps the padding.
+priv fn decrypt_aes128_cbc(key: [u8], iv: [u8], sealed: [u8]) -> Vec<u8> fails { BadCiphertext } {
+    if key.len() != AES128_KEY_LEN || iv.len() != AES_BLOCK_LEN { fail BadCiphertext {} }
+    if sealed.is_empty() || sealed.len() % AES_BLOCK_LEN != 0 { fail BadCiphertext {} }
+    let schedule = expand_aes128_key(key)
+    let unsbox = inverse_sbox()
+    let plain: Vec<u8> = Vec.with_capacity(sealed.len())
+    for block in 0..sealed.len() / AES_BLOCK_LEN {
+        let start = block * AES_BLOCK_LEN
+        let state: [u8; 16] = [0; 16]
+        for i in 0..AES_BLOCK_LEN { state[i] = sealed[start + i] }
+        decrypt_block(schedule, unsbox, mut state)
+        for i in 0..AES_BLOCK_LEN {
+            let chained = if start == 0 { iv[i] } else { sealed[start - AES_BLOCK_LEN + i] }
+            plain.push(state[i] ^ chained)
+        }
+    }
+    plain
+}
+
+/// Removes PKCS#7 padding. Every padding byte must hold the padding length.
+priv fn without_padding(move plain: Vec<u8>) -> Vec<u8> fails { BadCiphertext } {
+    if plain.is_empty() || plain.len() % AES_BLOCK_LEN != 0 { fail BadCiphertext {} }
+    let padding = plain[plain.len() - 1].to_u64()
+    if padding == 0 || padding > AES_BLOCK_LEN { fail BadCiphertext {} }
+    let kept = plain.len() - padding
+    for i in kept..plain.len() {
+        if plain[i].to_u64() != padding { fail BadCiphertext {} }
+    }
+    plain.truncate(kept)
+    plain
+}
+
+priv fn expand_aes128_key(key: [u8]) -> [u8; 176] {
+    let schedule: [u8; 176] = [0; 176]
+    for i in 0..AES128_KEY_LEN { schedule[i] = key[i] }
+    let round_constant: u8 = 1
+    for word_index in AES128_KEY_LEN / 4..AES128_SCHEDULE_LEN / 4 {
+        let at = word_index * 4
+        let word = [schedule[at - 4], schedule[at - 3], schedule[at - 2], schedule[at - 1]]
+        if at % AES128_KEY_LEN == 0 {
+            word = [
+                SBOX[word[1].to_u64()] ^ round_constant,
+                SBOX[word[2].to_u64()],
+                SBOX[word[3].to_u64()],
+                SBOX[word[0].to_u64()],
+            ]
+            round_constant = doubled(round_constant)
+        }
+        for i in 0..4 { schedule[at + i] = schedule[at + i - AES128_KEY_LEN] ^ word[i] }
+    }
+    schedule
+}
+
+priv fn inverse_sbox() -> [u8; 256] {
+    let inverse: [u8; 256] = [0; 256]
+    for i in 0..256 { inverse[SBOX[i].to_u64()] = i.to_u8() }
+    inverse
+}
+
+/// The inverse cipher of FIPS 197 section 5.3.
+priv fn decrypt_block(schedule: [u8], unsbox: [u8], mut state: [u8; 16]) {
+    add_round_key(schedule, AES128_ROUNDS, mut state)
+    for passed in 1..=AES128_ROUNDS {
+        let shifted: [u8; 16] = [0; 16]
+        for column in 0..4 {
+            for row in 0..4 {
+                shifted[((column + row) % 4) * 4 + row] = unsbox[state[column * 4 + row].to_u64()]
+            }
+        }
+        state = shifted
+        add_round_key(schedule, AES128_ROUNDS - passed, mut state)
+        if passed < AES128_ROUNDS { unmix_columns(mut state) }
+    }
+}
+
+priv fn add_round_key(schedule: [u8], round: u64, mut state: [u8; 16]) {
+    for i in 0..AES_BLOCK_LEN { state[i] = state[i] ^ schedule[round * AES_BLOCK_LEN + i] }
+}
+
+/// InvMixColumns: the coefficients 14, 11, 13 and 9 come from MixColumns after a first pass.
+priv fn unmix_columns(mut state: [u8; 16]) {
+    for column in 0..4 {
+        let at = column * 4
+        let even = doubled(doubled(state[at] ^ state[at + 2]))
+        let odd = doubled(doubled(state[at + 1] ^ state[at + 3]))
+        let a = state[at] ^ even
+        let b = state[at + 1] ^ odd
+        let c = state[at + 2] ^ even
+        let d = state[at + 3] ^ odd
+        let all = a ^ b ^ c ^ d
+        state[at] = a ^ all ^ doubled(a ^ b)
+        state[at + 1] = b ^ all ^ doubled(b ^ c)
+        state[at + 2] = c ^ all ^ doubled(c ^ d)
+        state[at + 3] = d ^ all ^ doubled(d ^ a)
+    }
+}
+
+/// Multiplies by x in GF(2^8).
+priv fn doubled(b: u8) -> u8 { (b << 1) ^ (if b >= 0x80 { 0x1b } else { 0 }) }
+
+priv const SBOX: [u8; 256] = [
+    0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
+    0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
+    0xb7, 0xfd, 0x93, 0x26, 0x36, 0x3f, 0xf7, 0xcc, 0x34, 0xa5, 0xe5, 0xf1, 0x71, 0xd8, 0x31, 0x15,
+    0x04, 0xc7, 0x23, 0xc3, 0x18, 0x96, 0x05, 0x9a, 0x07, 0x12, 0x80, 0xe2, 0xeb, 0x27, 0xb2, 0x75,
+    0x09, 0x83, 0x2c, 0x1a, 0x1b, 0x6e, 0x5a, 0xa0, 0x52, 0x3b, 0xd6, 0xb3, 0x29, 0xe3, 0x2f, 0x84,
+    0x53, 0xd1, 0x00, 0xed, 0x20, 0xfc, 0xb1, 0x5b, 0x6a, 0xcb, 0xbe, 0x39, 0x4a, 0x4c, 0x58, 0xcf,
+    0xd0, 0xef, 0xaa, 0xfb, 0x43, 0x4d, 0x33, 0x85, 0x45, 0xf9, 0x02, 0x7f, 0x50, 0x3c, 0x9f, 0xa8,
+    0x51, 0xa3, 0x40, 0x8f, 0x92, 0x9d, 0x38, 0xf5, 0xbc, 0xb6, 0xda, 0x21, 0x10, 0xff, 0xf3, 0xd2,
+    0xcd, 0x0c, 0x13, 0xec, 0x5f, 0x97, 0x44, 0x17, 0xc4, 0xa7, 0x7e, 0x3d, 0x64, 0x5d, 0x19, 0x73,
+    0x60, 0x81, 0x4f, 0xdc, 0x22, 0x2a, 0x90, 0x88, 0x46, 0xee, 0xb8, 0x14, 0xde, 0x5e, 0x0b, 0xdb,
+    0xe0, 0x32, 0x3a, 0x0a, 0x49, 0x06, 0x24, 0x5c, 0xc2, 0xd3, 0xac, 0x62, 0x91, 0x95, 0xe4, 0x79,
+    0xe7, 0xc8, 0x37, 0x6d, 0x8d, 0xd5, 0x4e, 0xa9, 0x6c, 0x56, 0xf4, 0xea, 0x65, 0x7a, 0xae, 0x08,
+    0xba, 0x78, 0x25, 0x2e, 0x1c, 0xa6, 0xb4, 0xc6, 0xe8, 0xdd, 0x74, 0x1f, 0x4b, 0xbd, 0x8b, 0x8a,
+    0x70, 0x3e, 0xb5, 0x66, 0x48, 0x03, 0xf6, 0x0e, 0x61, 0x35, 0x57, 0xb9, 0x86, 0xc1, 0x1d, 0x9e,
+    0xe1, 0xf8, 0x98, 0x11, 0x69, 0xd9, 0x8e, 0x94, 0x9b, 0x1e, 0x87, 0xe9, 0xce, 0x55, 0x28, 0xdf,
+    0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
+]

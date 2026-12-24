@@ -1,0 +1,134 @@
+namespace cookie_scoop
+
+/// Firefox counts expiry in milliseconds from this `user_version` on, and in seconds before.
+priv const MILLISECOND_EXPIRY_VERSION: i64 = 16
+/// The last second of the year 9999. Later expiries are not dates.
+priv const MAX_EXPIRY_SECONDS: i64 = 253_402_300_799
+
+/// The wanted cookies of every Firefox profile the lookups find.
+priv fn read_firefox(lookups: [Selector], build: Option<FirefoxBuild>, filter: Filter) -> Extraction
+    needs { std.sys.Fs, std.sys.Env, Platform } {
+    let label = (build ?? .Release).label()
+    if build is .Some(.Zen) && !(Platform.os() is .MacOs) {
+        return Extraction { warnings: ["$label profile discovery is unavailable on this platform."] }
+    }
+    let seen: Set<str> = Set.new()
+    let result = Extraction {}
+    for selector in lookups {
+        let databases = firefox_databases(selector, build)
+        if databases.is_empty() { result.warnings.push("$label cookies database not found.") }
+        for database in databases {
+            if seen.insert(canonical(database)) { append(mut result, read_firefox_profile(database, label, filter)) }
+        }
+    }
+    result
+}
+
+/// How many cookies were left out, by reason.
+@derive(Copy)
+priv struct FirefoxLosses {
+    isolated: u64 = 0
+    malformed: u64 = 0
+}
+
+/// Reads the database first, then the session cookies Firefox keeps only in its recovery file.
+priv fn read_firefox_profile(database: str, label: str, filter: Filter) -> Extraction needs { std.sys.Fs, std.sys.Env } {
+    let table = read_table(database, "SELECT * FROM moz_cookies ORDER BY expiry DESC", .UserVersion) catch {
+        ReadProblem { text } => return Extraction { warnings: ["Failed reading $label cookies: $text"] }
+    }
+    let missing = missing_column(table.rows, ["name", "value", "host", "path", "expiry"])
+    if missing is .Some(column) {
+        return Extraction { warnings: ["Failed reading $label cookies: no such column: $column"] }
+    }
+    let units: i64 = if table.version >= MILLISECOND_EXPIRY_VERSION { 1_000 } else { 1 }
+    let source = Source { browser: .Firefox, profile: profile_of(database) }
+    let stored: Set<GeckoIdentity> = Set.new()
+    let losses = FirefoxLosses {}
+    let cookies: Vec<Cookie> = []
+    for row in 0..table.rows.len() {
+        let found = firefox_cookie(table.rows, row, units, source, filter, mut stored, mut losses)
+        if found is .Some(cookie) { cookies.push(cookie) }
+    }
+    let warnings: Vec<str> = []
+    if losses.isolated != 0 {
+        warnings.push("${losses.isolated} $label cookie(s) with partition or container provenance were excluded.")
+    }
+    if losses.malformed != 0 { warnings.push("${losses.malformed} malformed $label cookie row(s) were skipped.") }
+    let directory = (try std.path.parent(database)).ok() ?? ""
+    let recovered = recovered_cookies(directory, units, source, filter, stored, label)
+    let result = Extraction { cookies: without_duplicates(move cookies), warnings }
+    append(mut result, move recovered)
+    result
+}
+
+/// What Firefox tells cookies apart by, outside containers and partitions.
+@derive(Eq, Hash)
+priv struct GeckoIdentity {
+    host: str
+    name: str
+    path: str
+}
+
+/// The cookie in one row, if wanted. Every ordinary row in scope is added to `stored`, so that an
+/// older recovery copy cannot replace a cookie that has since expired.
+priv fn firefox_cookie(
+    rows: bsqlite.RowSet,
+    row: u64,
+    units: i64,
+    source: Source,
+    filter: Filter,
+    mut stored: Set<GeckoIdentity>,
+    mut losses: FirefoxLosses,
+) -> Option<Cookie> {
+    let name = text_at(rows, row, "name")
+    let host = text_at(rows, row, "host")
+    let value = text_at(rows, row, "value")
+    if name is .None || host is .None || value is .None {
+        losses.malformed += 1
+        return .None
+    }
+    let name = name ?? ""
+    let host = host ?? ""
+    let host_only = !host.starts_with(".")
+    if !in_scope(filter.scope, host, host_only) { return .None }
+    let isolated = !(text_at(rows, row, "originAttributes") ?? "").trim().is_empty() ||
+        (number_at(rows, row, "isPartitionedAttributeSet") ?? 0) != 0
+    let path = text_at(rows, row, "path") ?? ""
+    if !isolated { let _ = stored.insert(GeckoIdentity { host: host.clone(), name: name.clone(), path: path.clone() }) }
+    let expiry = number_at(rows, row, "expiry") ?? 0
+    if !wants_name(filter, name) || !is_unexpired(filter, expiry, units) { return .None }
+    if isolated {
+        losses.isolated += 1
+        return .None
+    }
+    let seconds = expiry / units
+    .Some(Cookie {
+        name,
+        value: value ?? "",
+        domain: .Some(bare_domain(host)),
+        host_only: .Some(host_only),
+        path: .Some(if path.is_empty() { "/" } else { path }),
+        expires: if seconds >= 1 && seconds <= MAX_EXPIRY_SECONDS { .Some(seconds) } else { .None },
+        secure: .Some((number_at(rows, row, "isSecure") ?? 0) != 0),
+        http_only: .Some((number_at(rows, row, "isHttpOnly") ?? 0) != 0),
+        same_site: gecko_same_site(number_at(rows, row, "sameSite")),
+        source: .Some(source.clone()),
+    })
+}
+
+/// Zero stands for a session cookie, which has no end.
+priv fn is_unexpired(filter: Filter, expiry: i64, units: i64) -> bool {
+    filter.include_expired || expiry == 0 || expiry > filter.now_ms / (1_000 / units)
+}
+
+/// What Firefox stores for a cookie that names no policy.
+priv const GECKO_UNSET_SAME_SITE: i64 = 256
+
+priv fn gecko_same_site(stored: Option<i64>) -> Option<SameSite> {
+    match stored {
+        .Some(0) => .Some(SameSite.None),
+        .Some(1) => .Some(.Lax),
+        .Some(2) => .Some(.Strict),
+        _ => .None,
+    }
+}

@@ -1,0 +1,77 @@
+namespace cookie_scoop
+
+priv fn unhex(text: str) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    let _ = bytes.push_hex_decoded(text.replace(" ", "")) catch { std.Malformed { .. } => assert false }
+    bytes
+}
+
+// RFC 6070. Its fourth case takes 16,777,216 iterations and is left out for time.
+test "pbkdf2-hmac-sha1 gives the rfc 6070 keys" {
+    let password = "password"
+    assert pbkdf2_hmac_sha1(password, "salt", 1, 20) == unhex("0c60c80f961f0e71f3a9b524af6012062fe037a6")
+    assert pbkdf2_hmac_sha1(password, "salt", 2, 20) == unhex("ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957")
+    assert pbkdf2_hmac_sha1(password, "salt", 4096, 20) == unhex("4b007901b765489abead49d926f721d065a429c1")
+    assert pbkdf2_hmac_sha1("passwordPASSWORDpassword", "saltSALTsaltSALTsaltSALTsaltSALTsalt", 4096, 25) ==
+        unhex("3d2eec4fe41c849b80c8d83662c0e44a8b291a964cf2f07038")
+    assert pbkdf2_hmac_sha1(b"pass\x00word", b"sa\x00lt", 4096, 16) == unhex("56fa6aa75548099dcc37d7f03425e0c3")
+}
+
+// SP 800-38A, section F.2.2.
+test "aes-128-cbc decrypts the sp 800-38a blocks" {
+    let key = unhex("2b7e151628aed2a6abf7158809cf4f3c")
+    let iv = unhex("000102030405060708090a0b0c0d0e0f")
+    let sealed = unhex(
+        "7649abac8119b246cee98e9b12e9197d 5086cb9b507219ee95db113a917678b2 73bed6b8e3c1743b7116e69e22229516 3ff1caa1681fac09120eca307586e1a7",
+    )
+    let plain = unhex(
+        "6bc1bee22e409f96e93d7e117393172a ae2d8a571e03ac9c9eb76fac45af8e51 30c81c46a35ce411e5fbc1191a0a52ef f69f2445df4f9b17ad2b417be66c3710",
+    )
+    assert decrypt_aes128_cbc(key, iv, sealed)? == plain
+    assert seal_aes128_blocks(key, iv, plain) == sealed
+}
+
+// FIPS 197, appendix C.1.
+test "aes-128 decrypts the fips 197 block" {
+    let key = unhex("000102030405060708090a0b0c0d0e0f")
+    let block = decrypt_aes128_cbc(key, [0u8; 16], unhex("69c4e0d86a7b0430d8cdb78070b4c55a"))?
+    assert block == unhex("00112233445566778899aabbccddeeff")
+}
+
+test "aes-128-cbc refuses keys, vectors and lengths that do not fit" {
+    let key: [u8; 16] = [1; 16]
+    let iv: [u8; 16] = [2; 16]
+    let block: [u8; 16] = [3; 16]
+    assert (try decrypt_aes128_cbc(key[..15], iv, block)).is_err()
+    assert (try decrypt_aes128_cbc([0u8; 32], iv, block)).is_err()
+    assert (try decrypt_aes128_cbc(key, iv[..12], block)).is_err()
+    assert (try decrypt_aes128_cbc(key, iv, block[..15])).is_err()
+    assert (try decrypt_aes128_cbc(key, iv, [])).is_err()
+}
+
+test "padding is removed at every length" {
+    let key: [u8; 16] = [1; 16]
+    let iv: [u8; 16] = [2; 16]
+    for len in 0..=33 {
+        let plain: Vec<u8> = Vec.filled(len, 'a')
+        assert open_aes128_cbc(key, iv, seal_aes128_cbc(key, iv, plain))? == plain
+    }
+}
+
+test "padding with any wrong byte is refused" {
+    let key: [u8; 16] = [1; 16]
+    let iv: [u8; 16] = [2; 16]
+    for padding in [
+        "61616161616161616161616161616100",
+        "61616161616161616161616161616111",
+        "616161616161616161616161616161ff",
+        "61616161616161616161616161610102",
+        "61616161616161616161616103040404",
+        "0f101010101010101010101010101010",
+    ] {
+        let sealed = seal_aes128_blocks(key, iv, unhex(padding))
+        assert (try open_aes128_cbc(key, iv, sealed)).is_err()
+    }
+    let whole = seal_aes128_blocks(key, iv, unhex("10101010101010101010101010101010"))
+    assert open_aes128_cbc(key, iv, whole)?.is_empty()
+}

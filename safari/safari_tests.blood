@@ -1,0 +1,241 @@
+namespace cookie_scoop
+
+priv const SAFARI_URL: str = "https://chatgpt.com/"
+priv const SAFARI_DATA: str = "/Users/me/Library/Containers/com.apple.Safari/Data/Library"
+
+priv struct SafariRecord {
+    site: str = "https://chatgpt.com/"
+    name: str = "sid"
+    path: str = "/"
+    value: str = "value"
+    flags: u32 = 5
+    /// Seconds since 2001.
+    ends: f64 = 100.0
+    /// The declared length, when it is to be wrong.
+    size: Option<u32> = .None
+}
+
+priv fn record_bytes(record: SafariRecord) -> Vec<u8> {
+    let texts = std.bytes.Bytes.new()
+    let offsets: Vec<u32> = []
+    for text in [record.site.clone(), record.name.clone(), record.path.clone(), record.value.clone()] {
+        offsets.push(if text.is_empty() { 0 } else { (56 + texts.len()).to_u32() })
+        texts.push_str(text)
+        texts.push_byte(0)
+    }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u32_le(record.size ?? (56 + texts.len()).to_u32())
+    bytes.push_u32_le(0)
+    bytes.push_u32_le(record.flags)
+    bytes.push_u32_le(0)
+    for offset in offsets { bytes.push_u32_le(offset) }
+    bytes.push_u64_le(0)
+    bytes.push_u64_le(std.f64.to_bits(record.ends))
+    bytes.push_u64_le(0)
+    bytes.push_bytes(texts.view_of())
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+priv fn page_bytes(header: u32, records: [Vec<u8>]) -> Vec<u8> {
+    let page = std.bytes.Bytes.new()
+    page.push_u32_be(header)
+    page.push_u32_le(records.len().to_u32())
+    let start = 8 + 4 * records.len()
+    for record in records {
+        page.push_u32_le(start.to_u32())
+        start += record.len()
+    }
+    for record in records { page.push_bytes(record) }
+    std.bytes.Bytes.into_vec(move page)
+}
+
+priv fn file_bytes(pages: [Vec<u8>]) -> Vec<u8> {
+    let file = std.bytes.Bytes.new()
+    file.push_str("cook")
+    file.push_u32_be(pages.len().to_u32())
+    for page in pages { file.push_u32_be(page.len().to_u32()) }
+    for page in pages { file.push_bytes(page) }
+    std.bytes.Bytes.into_vec(move file)
+}
+
+priv fn safari_file(records: [SafariRecord]) -> Vec<u8> {
+    let encoded: Vec<Vec<u8>> = []
+    for record in records { encoded.push(record_bytes(record)) }
+    file_bytes([page_bytes(PAGE_HEADER, encoded)])
+}
+
+priv fn safari_at(profiles: Profiles) -> Options {
+    Options { browsers: [.Safari], safari_profiles: profiles.clone(), include_expired: true }
+}
+
+priv fn read_file(bytes: [u8], url: str) -> Extraction needs { Machine } fails { Error, std.sys.IoError } {
+    write_bytes("/s/Cookies.binarycookies", bytes)?
+    get_cookies([url.clone()], safari_at(.Selected(["/s/Cookies.binarycookies"])))?
+}
+
+test "decodes Cookies.binarycookies" {
+    provide { FakeMac } {
+        let read = read_file(safari_file([SafariRecord {}]), SAFARI_URL)?
+        assert read.warnings.is_empty()
+        assert read.cookies == [Cookie {
+            name: "sid",
+            value: "value",
+            domain: .Some("chatgpt.com"),
+            host_only: .Some(true),
+            path: .Some("/"),
+            expires: .Some(978_307_300),
+            secure: .Some(true),
+            http_only: .Some(true),
+            source: .Some(Source { browser: .Safari }),
+        }]
+    }
+}
+
+test "decodes a synthetic domain cookie" {
+    let pages = decode_binary_cookies(safari_file([SafariRecord { site: ".example.com", name: "testcookie", value: "testvalue", flags: 0, ends: 946_684_800.0 }]))?
+    assert pages.malformed == 0 && pages.cookies.len() == 1
+    let cookie = pages.cookies[0].clone()
+    assert cookie.name == "testcookie" && cookie.value == "testvalue"
+    assert cookie.domain == .Some("example.com") && cookie.path == .Some("/")
+    assert cookie.secure == .Some(false) && cookie.http_only == .Some(false)
+    assert cookie.expires == .Some(1_924_992_000)
+}
+
+test "keeps the scope a site was stored with" {
+    provide { FakeMac } {
+        for (site, url, count, host_only) in [
+            (".chatgpt.com", "https://sub.chatgpt.com/", 1u64, false),
+            ("https://chatgpt.com/", "https://sub.chatgpt.com/", 0u64, true),
+            ("chatgpt.com", SAFARI_URL, 1u64, true),
+            (".sub.chatgpt.com", "https://sub.chatgpt.com/", 1u64, false),
+            ("sub.chatgpt.com", "https://sub.chatgpt.com/", 1u64, true),
+        ] {
+            let read = read_file(safari_file([SafariRecord { site: site.clone() }]), url)?
+            assert read.cookies.len() == count
+            for cookie in read.cookies { assert cookie.host_only == .Some(host_only) }
+        }
+    }
+}
+
+test "a domain subtree selects the stored Safari scope" {
+    for (site, included, host_only) in [("https://a.app.ex.com/", true, true), (".a.app.ex.com", true, false), (".ex.com", false, false), ("other.ex.com", false, true)] {
+        provide { FakeMac } {
+            write_bytes("/s/Cookies.binarycookies", safari_file([SafariRecord { site: site.clone() }]))?
+            let read = get_cookies_for_domain("app.ex.com", safari_at(.Selected(["/s/Cookies.binarycookies"])))?
+            assert read.warnings.is_empty()
+            assert read.cookies.len() == if included { 1u64 } else { 0u64 }
+            for cookie in read.cookies { assert cookie.host_only == .Some(host_only) }
+        }
+    }
+}
+
+test "filters expired cookies and other names" {
+    provide { FakeMac } {
+        std.sys.Clock.Test.advance(std.time.seconds(1_700_000_000))
+        write_bytes("/s/Cookies.binarycookies", safari_file([SafariRecord {}, SafariRecord { name: "session", ends: 0.0 }]))?
+        let options = safari_at(.Selected(["/s/Cookies.binarycookies"]))
+        options.names = ["nope"]
+        assert get_cookies([SAFARI_URL], options)?.cookies.is_empty()
+        options.names = []
+        assert names_of(get_cookies([SAFARI_URL], options)?.cookies) == ["sid", "session"]
+        options.include_expired = false
+        let cookies = get_cookies([SAFARI_URL], options)?.cookies
+        assert names_of(cookies) == ["session"] && cookies[0].expires is .None
+    }
+}
+
+test "damaged records are skipped and counted, and the ones around them kept" {
+    provide { FakeMac } {
+        let short = SafariRecord { size: .Some(47) }
+        let long = SafariRecord { size: .Some(10_000) }
+        let text = SafariRecord { value: "x" }
+        let broken = record_bytes(text)
+        broken[broken.len() - 2] = 0xff
+        let encoded: Vec<Vec<u8>> = [
+            record_bytes(SafariRecord { site: "" }), record_bytes(SafariRecord { name: "" }), record_bytes(short),
+            broken, record_bytes(SafariRecord { value: "kept" }), record_bytes(long),
+        ]
+        let read = read_file(file_bytes([page_bytes(PAGE_HEADER, encoded)]), SAFARI_URL)?
+        assert values_of(read.cookies) == ["kept"]
+        assert read.warnings == ["5 malformed Safari cookie record(s) were skipped."]
+    }
+}
+
+test "a page with an unknown header is skipped and counted, and an empty page is fine" {
+    provide { FakeMac } {
+        let good = page_bytes(PAGE_HEADER, [record_bytes(SafariRecord {})])
+        let read = read_file(file_bytes([page_bytes(0, []), page_bytes(PAGE_HEADER, []), good]), SAFARI_URL)?
+        assert read.cookies.len() == 1
+        assert read.warnings == ["1 malformed Safari cookie record(s) were skipped."]
+    }
+}
+
+test "a file cut short anywhere, or of another kind, is refused as a whole" {
+    provide { FakeMac } {
+        let file = safari_file([SafariRecord {}, SafariRecord { name: "second" }])
+        assert (try decode_binary_cookies(file)).is_ok()
+        for len in 0..file.len() { assert (try decode_binary_cookies(file[..len])).is_err() }
+        let bogus: Vec<Vec<u8>> = [std.bytes.of_str(""), std.bytes.of_str("nope"), std.bytes.of_str("nope1234"), std.bytes.of_str("cook"), [0x63, 0x6f, 0x6f, 0x6b, 0xff, 0xff, 0xff, 0xff]]
+        for bytes in bogus { assert (try decode_binary_cookies(bytes)).is_err() }
+        assert read_file("nope", SAFARI_URL)? == Extraction { warnings: ["Failed to read Safari cookies: the file is malformed"] }
+    }
+}
+
+test "a missing file is a warning, and a refused one says how to allow it" {
+    provide { FakeMac } {
+        at_home("/Users/me")
+        let missing = get_cookies([SAFARI_URL], safari_at(.Selected(["/missing/Cookies.binarycookies"])))?
+        assert missing.cookies.is_empty() && missing.warnings.len() == 1
+        assert missing.warnings[0].starts_with("Failed to read Safari cookies: ")
+        for profiles in [Profiles.Default, Profiles.All, Profiles.Selected(["Work"])] {
+            assert get_cookies([SAFARI_URL], safari_at(profiles))?.warnings == ["Safari Cookies.binarycookies not found."]
+        }
+        provide { LockedFs("/Users/me/Library", .Denied) } {
+            let refused = get_cookies([SAFARI_URL], safari_at(.Default))?.warnings
+            assert refused.len() == 1 && refused[0].ends_with("Allow this program Full Disk Access.")
+        }
+    }
+}
+
+/// Four stores: the old and the new default, and one profile below each data folder.
+priv fn write_safari_stores() needs { std.sys.Fs } fails { std.sys.IoError } {
+    let stores: Vec<(str, str)> = [
+        ("/Users/me/Library/Cookies", "legacy"),
+        ("$SAFARI_DATA/Cookies", "default"),
+        ("$SAFARI_DATA/WebKit/WebsiteDataStore/Profile 1/WebsiteData/Cookies", "one"),
+        ("/Users/me/Library/WebKit/WebsiteDataStore/Profile 2/WebsiteData/Cookies", "two"),
+    ]
+    for (directory, value) in stores {
+        write_bytes("$directory/Cookies.binarycookies", safari_file([SafariRecord { value: value.clone() }]))?
+    }
+}
+
+test "finds the stores of every Safari profile, and says which one a cookie is from" {
+    provide { FakeMac } {
+        at_home("/Users/me")
+        write_safari_stores()?
+        let every = get_cookies([SAFARI_URL], safari_at(.All))?.cookies
+        assert values_of(every) == ["legacy", "default", "one", "two"]
+        assert profiles_of(every) == ["Legacy", "Default", "Profile 1", "Profile 2"]
+        let store = (every[3].source ?? Source { browser: .Chrome }).store_id
+        assert store == .Some("/Users/me/Library/WebKit/WebsiteDataStore/Profile 2/WebsiteData/Cookies/Cookies.binarycookies")
+        assert values_of(get_cookies([SAFARI_URL], safari_at(.Selected(["profile 2"])))?.cookies) == ["two"]
+        assert values_of(get_cookies([SAFARI_URL], safari_at(.Selected(["Profile 1", "Profile 2", "Profile 1"])))?.cookies) == ["one", "two"]
+    }
+}
+
+test "the default is the older store when both exist" {
+    provide { FakeMac } {
+        at_home("/Users/me")
+        write_safari_stores()?
+        assert values_of(get_cookies([SAFARI_URL], safari_at(.Default))?.cookies) == ["legacy"]
+        std.sys.Fs.remove("/Users/me/Library/Cookies/Cookies.binarycookies")?
+        assert values_of(get_cookies([SAFARI_URL], safari_at(.Default))?.cookies) == ["default"]
+    }
+}
+
+test "Safari is nothing to report on linux" {
+    provide { FakeLinux } {
+        assert get_cookies([SAFARI_URL], safari_at(.Default))? == Extraction {}
+    }
+}

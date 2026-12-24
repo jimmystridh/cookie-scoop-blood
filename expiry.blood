@@ -1,0 +1,16 @@
+namespace cookie_scoop
+
+priv const WINDOWS_EPOCH_LEAD_SECONDS: i64 = 11_644_473_600
+priv const MIN_WINDOWS_MICROS: i64 = 10_000_000_000_000
+priv const MIN_UNIX_MILLIS: i64 = 10_000_000_000
+
+/// Unix seconds from a stored expiry, which may count microseconds since 1601, milliseconds or
+/// seconds. Zero and below mean a session cookie.
+priv fn unix_expiry(stored: i64) -> Option<i64> {
+    if stored <= 0 { return .None }
+    if stored > MIN_WINDOWS_MICROS { return .Some(stored / 1_000_000 - WINDOWS_EPOCH_LEAD_SECONDS) }
+    if stored > MIN_UNIX_MILLIS { return .Some(stored / 1_000) }
+    .Some(stored)
+}
+
+priv fn unix_millis() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }

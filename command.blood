@@ -1,0 +1,34 @@
+namespace cookie_scoop
+
+priv const DEFAULT_HELPER_TIMEOUT_MS: u64 = 3_000
+priv const NANOS_PER_MILLI: u64 = 1_000_000
+
+/// What a helper command printed. `code` is `.None` when it did not end by itself.
+priv struct Helped {
+    code: Option<u8>
+    stdout: str
+    stderr: str
+}
+
+/// Runs a helper with no standard input, and kills it after `timeout_ms`.
+priv fn run_helper(program: str, args: [str], timeout_ms: u64) -> Helped needs { std.sys.Process } {
+    let command = std.sys.command(program)
+    for arg in args { std.sys.arg(mut command, arg) }
+    std.sys.timeout(mut command, timeout_ms * NANOS_PER_MILLI)
+    let output = std.sys.Process.run_status(command) catch {
+        std.sys.IoError { kind, .. } => {
+            let stderr = if kind is .TimedOut { timed_out(timeout_ms) } else { kind.message() }
+            return Helped { code: .None, stdout: "", stderr }
+        }
+    }
+    if output.timed_out { return Helped { code: .None, stdout: "", stderr: timed_out(timeout_ms) } }
+    let code: Option<u8> = match output.status {
+        .Code { code } => .Some(code),
+        _ => .None,
+    }
+    Helped { code, stdout: output.stdout.clone(), stderr: output.stderr.clone() }
+}
+
+priv fn timed_out(timeout_ms: u64) -> str { "Timed out after ${timeout_ms}ms" }
+
+priv fn succeeded(helped: Helped) -> bool { helped.code == .Some(0) }

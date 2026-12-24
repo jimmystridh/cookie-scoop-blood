@@ -1,0 +1,127 @@
+namespace cookie_scoop
+
+priv const ISOLATION_WARNING: str =
+    "inline cookie(s) with partition or container provenance were excluded because replay cannot preserve their isolation context."
+
+priv fn read_json(json: str, url: str, names: [str]) -> InlineRead {
+    let filter = Filter { scope: sent_to([url.clone()]), names: name_set(names), include_expired: false, now_ms: 0 }
+    provide { std.sys.MemFs } { read_inline(InlineSource { payload: json.clone() }, filter) }
+}
+
+priv fn encoded(json: str, alphabet: std.enc.Base64) -> str { std.enc.base64_str(json, alphabet) }
+
+test "reads a JSON array and a wrapped object" {
+    let row = "[{\"name\":\"foo\",\"value\":\"bar\",\"domain\":\"example.com\"}]"
+    for json in [row.clone(), "{\"cookies\":$row}"] {
+        let read = read_json(json, "https://example.com/", []).result
+        assert names_of(read.cookies) == ["foo"] && values_of(read.cookies) == ["bar"]
+        assert read.warnings.is_empty()
+    }
+    for json in ["", "null", "{}", "{\"cookies\":false}", "[1, \"a\", null]"] {
+        assert read_json(json, "https://example.com/", []).result == Extraction {}
+    }
+}
+
+test "filters by host and by name" {
+    let json = "{\"cookies\":[{\"name\":\"sid\",\"value\":\"a\",\"domain\":\"chatgpt.com\"},{\"name\":\"sid2\",\"value\":\"b\",\"domain\":\"example.com\"},{\"name\":\"baz\",\"value\":\"c\",\"domain\":\"chatgpt.com\"}]}"
+    assert names_of(read_json(json, "https://chatgpt.com/", []).result.cookies) == ["sid", "baz"]
+    assert names_of(read_json(json, "https://chatgpt.com/", ["baz"]).result.cookies) == ["baz"]
+    assert read_json(json, "https://other.com/", []).result.cookies.is_empty()
+}
+
+test "does not send host-only cookies to subdomains" {
+    let json = "[{\"name\":\"host-only\",\"value\":\"a\",\"domain\":\"chatgpt.com\",\"hostOnly\":true},{\"name\":\"domain\",\"value\":\"b\",\"domain\":\"chatgpt.com\",\"hostOnly\":false}]"
+    assert names_of(read_json(json, "https://sub.chatgpt.com/", []).result.cookies) == ["domain"]
+}
+
+test "excludes every isolation marker that is set, and accepts the empty ones" {
+    let rejected: Vec<str> = [
+        "\"partitionKey\":{}", "\"partitionKey\":\"\"", "\"partitionKey\":{\"topLevelSite\":\"https://example.com\"}",
+        "\"partitionKeyOpaque\":true", "\"partitionKey\":null,\"partitionKeyOpaque\":true",
+        "\"top_frame_site_key\":\"https://top.example\"", "\"originAttributes\":\"^userContextId=2\"",
+        "\"isPartitionedAttributeSet\":1", "\"isPartitionedAttributeSet\":\"1\"", "\"isPartitionedAttributeSet\":true",
+    ]
+    let accepted: Vec<str> = [
+        "\"x\":0", "\"partitionKey\":null", "\"partitionKeyOpaque\":false", "\"top_frame_site_key\":\"   \"",
+        "\"originAttributes\":\"\"", "\"isPartitionedAttributeSet\":0", "\"isPartitionedAttributeSet\":\"0\"",
+        "\"isPartitionedAttributeSet\":false",
+    ]
+    let rows: Vec<str> = []
+    for marker in rejected { rows.push("{\"name\":\"rejected\",\"value\":\"v\",\"domain\":\"chatgpt.com\",$marker}") }
+    for marker in accepted { rows.push("{\"name\":\"accepted\",\"value\":\"v\",\"domain\":\"chatgpt.com\",$marker}") }
+    let read = read_json("[${std.text.join(rows, ",")}]", "https://chatgpt.com/", [])
+    assert read.excluded_isolated
+    assert read.result.cookies.len() == accepted.len()
+    for name in names_of(read.result.cookies) { assert name == "accepted" }
+    assert read.result.warnings == ["${rejected.len()} $ISOLATION_WARNING"]
+}
+
+test "infers the domain from the cookie's URL" {
+    let json = "[{\"name\":\"sid\",\"value\":\"a\",\"url\":\"https://chatgpt.com/\"}]"
+    assert read_json(json, "https://chatgpt.com/", []).result.cookies.len() == 1
+    assert read_json(json, "https://other.com/", []).result.cookies.is_empty()
+}
+
+test "keeps every field, and reads fractional expiries and any case of SameSite" {
+    let json = "[{\"name\":\"n\",\"value\":\"v\",\"domain\":\"example.com\",\"path\":\"/p\",\"url\":\"https://example.com/p\",\"expires\":12.9,\"secure\":true,\"httpOnly\":false,\"hostOnly\":true,\"sameSite\":\"lax\",\"source\":{\"browser\":\"edge\",\"profile\":\"Work\",\"storeId\":\"s\"}}]"
+    let cookies = read_json(json, "https://example.com/", []).result.cookies
+    assert cookies == [Cookie {
+        name: "n",
+        value: "v",
+        domain: .Some("example.com"),
+        host_only: .Some(true),
+        path: .Some("/p"),
+        url: .Some("https://example.com/p"),
+        expires: .Some(12),
+        secure: .Some(true),
+        http_only: .Some(false),
+        same_site: .Some(.Lax),
+        source: .Some(Source { browser: .Edge, profile: .Some("Work"), store_id: .Some("s") }),
+    }]
+}
+
+test "counts cookies without a text value, and never quotes them" {
+    let read = read_json("[{\"name\":\"n\",\"domain\":\"example.com\",\"value\":{\"secret\":1}}]", "https://example.com/", []).result
+    assert read.cookies.is_empty()
+    assert read.warnings == ["1 malformed inline cookie(s) were skipped."]
+}
+
+test "decodes standard and URL-safe base64, padded or not" {
+    for json in ["{\"ok\":true}", "[{\"name\":\"foo\",\"value\":\"bar\"}]", "{\"a\":\"??>>~~\"}"] {
+        assert json_from_base64(encoded(json, .Standard)) == .Some(json.clone())
+        assert json_from_base64(encoded(json, .StandardNoPad)) == .Some(json.clone())
+        assert json_from_base64(encoded(json, .Url)) == .Some(json.clone())
+        assert json_from_base64(encoded(json, .UrlNoPad)) == .Some(json.clone())
+    }
+}
+
+test "what is no base64, or holds no JSON, is refused" {
+    for text in ["", "   ", "not base64", "not-valid-base64!!!"] { assert json_from_base64(text) is .None }
+    assert json_from_base64(encoded("hello", .Standard)) is .None
+    assert json_from_base64(encoded("this is not json", .Standard)) is .None
+}
+
+test "reads base64 payloads and files, and names in files are filtered" {
+    provide { std.sys.MemFs } {
+        let json = "{\"cookies\":[{\"name\":\"a\",\"value\":\"1\",\"domain\":\"chatgpt.com\"},{\"name\":\"b\",\"value\":\"2\",\"domain\":\"chatgpt.com\"}]}"
+        let filter = Filter { scope: sent_to(["https://chatgpt.com/"]), names: name_set(["b"]), include_expired: false, now_ms: 0 }
+        write_file("/in/plain.txt", json)?
+        write_file("/in/encoded.txt", encoded(json, .Standard))?
+        let sources: Vec<InlineSource> = [
+            InlineSource { payload: encoded(json, .Standard) },
+            InlineSource { payload: "/in/plain.txt", names_file: true },
+            InlineSource { payload: "/in/encoded.txt", names_file: true },
+        ]
+        for source in sources { assert names_of(read_inline(source, filter).result.cookies) == ["b"] }
+    }
+}
+
+test "an inline file that cannot be read is a warning that does not repeat what was given" {
+    provide { FakeMac } {
+        std.sys.Fs.make_dir_all("/folder.json")?
+        for given in ["/missing/cookies.json", "/folder.json", "sid=secret"] {
+            let read = get_cookies(["https://example.com"], Options { inline_file: .Some(given.clone()), browsers: [.Firefox] })?
+            assert read.warnings == ["The inline cookies file could not be read.", "Firefox cookies database not found."]
+        }
+    }
+}

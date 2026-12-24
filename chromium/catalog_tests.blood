@@ -1,0 +1,54 @@
+namespace cookie_scoop
+
+test "every browser has a distinct id, a label, a root and a keychain entry" {
+    let ids: Set<str> = Set.new()
+    let roots: Set<str> = Set.new()
+    for browser in ChromiumBrowser.all() {
+        let entry = chromium_entry(browser)
+        assert ids.insert(entry.id.clone())
+        assert roots.insert(entry.mac_root.clone())
+        assert !entry.label.is_empty() && !entry.keychain.is_empty()
+        assert ChromiumBrowser.parse(entry.id) == .Some(browser)
+    }
+    assert ids.len() == 26
+    assert ChromiumBrowser.parse(" Brave-Beta ") == .Some(.BraveBeta)
+    assert ChromiumBrowser.parse("netscape") is .None
+}
+
+test "browsers keep their profiles where their vendors put them" {
+    provide { std.sys.Env.Test, MacPlatform } {
+        at_home("/Users/test")
+        let cases: Vec<(ChromiumBrowser, str)> = [
+            (.Chrome, "Google/Chrome"), (.ChromeDev, "Google/Chrome Dev"), (.Helium, "net.imput.helium"),
+            (.Dia, "Dia/User Data"), (.EgoLite, "Citro Labs/ego lite"), (.Yandex, "Yandex/YandexBrowser"),
+            (.Comet, "Comet"), (.Aside, "Aside"), (.Opera, "com.operasoftware.Opera"),
+            (.OperaNeon, "com.operasoftware.OperaNeon"), (.BraveOrigin, "BraveSoftware/Brave-Origin"),
+        ]
+        for (browser, path) in cases {
+            assert chromium_roots(browser) == ["/Users/test/Library/Application Support/$path"]
+        }
+    }
+}
+
+test "browsers are asked for their own keychain entries, in order" {
+    let cases: Vec<(ChromiumBrowser, Vec<str>)> = [
+        (.Chrome, ["Chrome Safe Storage|Chrome"]), (.ChromeDev, ["Chrome Safe Storage|Chrome"]),
+        (.Dia, ["Dia Safe Storage|Dia"]), (.Yandex, ["Yandex Safe Storage|Yandex"]), (.Comet, ["Comet Safe Storage|Comet"]),
+        (.EgoLite, ["ego safe storage|ego"]), (.Aside, ["Aside Safe Storage|Aside"]), (.Opera, ["Opera Safe Storage|Opera"]),
+        (.OperaNeon, ["Opera Safe Storage|Opera"]), (.BraveOrigin, ["Brave Safe Storage|Brave"]),
+        (.ClaudeDesktop, ["Claude Safe Storage|Claude Key"]),
+        (.Helium, ["Helium Storage Key|Helium", "Helium Safe Storage|Helium", "net.imput.helium Safe Storage|net.imput.helium"]),
+    ]
+    for (browser, expected) in cases {
+        let named: Vec<str> = []
+        for entry in chromium_entry(browser).keychain { named.push("${entry.service}|${entry.account}") }
+        assert named == expected
+    }
+    assert chromium_entry(.ChatGptAtlas).keychain[0] == KeychainEntry { service: "ChatGPT Atlas Safe Storage", account: "ChatGPT Atlas" }
+}
+
+test "only the Edge builds are reported as Edge" {
+    for browser in ChromiumBrowser.all() {
+        assert (browser.family() == .Edge) == browser.id().starts_with("edge")
+    }
+}

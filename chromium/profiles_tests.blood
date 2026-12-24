@@ -1,0 +1,141 @@
+namespace cookie_scoop
+
+priv fn found_in(roots: [str], selector: Selector) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let warnings: Vec<str> = []
+    let paths: Vec<str> = []
+    for database in chromium_databases(roots, selector, mut warnings) { paths.push(database.path.clone()) }
+    paths
+}
+
+test "handles generic path helpers" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/me")
+        write_file("/d/Cookies", "")?
+        assert !looks_like_path("Default")
+        assert looks_like_path("Profile 1/Cookies")
+        assert looks_like_path("C:\\Profiles\\Default")
+        assert expand_home("~/Library") == "/home/me/Library"
+        assert expand_home("/d/Cookies") == "/d/Cookies"
+        assert is_file("/d/Cookies")
+        assert !is_file("/d/missing")
+        assert !is_file("/d")
+    }
+}
+
+test "resolves cookies DBs from explicit files, profile directories, and roots" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        write_file("/d/explicit/Cookies", "")?
+        assert found_in(["/d/unused"], .Named("/d/explicit/Cookies")) == ["/d/explicit/Cookies"]
+        write_file("/d/profile-dir/Network/Cookies", "")?
+        assert found_in([], .Named("/d/profile-dir")) == ["/d/profile-dir/Network/Cookies"]
+        write_file("/d/root/Profile 2/Cookies", "")?
+        assert found_in(["/d/root"], .Named("Profile 2")) == ["/d/root/Profile 2/Cookies"]
+    }
+}
+
+test "an explicit user data directory stands for its Default profile" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        write_file("/d/data/Default/Cookies", "")?
+        assert found_in([], .Named("/d/data")) == ["/d/data/Default/Cookies"]
+        assert found_in([], .Named("/d/missing")).is_empty()
+    }
+}
+
+priv const LOCAL_STATE: str = """
+{"profile": {"info_cache": {
+    "Default": {"name": "Personal"},
+    "Profile 1": {"name": "Work"},
+    "../escape": {"name": "Escape"},
+    "Profile 3": {"name": 3}
+}}}
+"""
+
+test "keeps an omitted profile on Default, selects by display name, and lists every profile" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        write_file("/root/Default/Network/Cookies", "")?
+        write_file("/root/Profile 1/Network/Cookies", "")?
+        write_file("/root/Archive/Network/Cookies", "")?
+        write_file("/escape/Cookies", "")?
+        write_file("/root/Local State", LOCAL_STATE)?
+        let default = "/root/Default/Network/Cookies"
+        let work = "/root/Profile 1/Network/Cookies"
+        assert found_in(["/root"], .Default) == [default.clone()]
+        assert found_in(["/root"], .Named("Work")) == [work.clone()]
+        assert found_in(["/root"], .Named("wORK")) == [work.clone()]
+        assert found_in(["/root"], .Named("Personal")) == [default.clone()]
+        assert found_in(["/root"], .Named("Escape")).is_empty()
+        assert found_in(["/root"], .All) == [default.clone(), "/root/Archive/Network/Cookies", work.clone()]
+    }
+}
+
+test "uses the first root with Default when the profile is omitted" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        write_file("/chrome/Default/Network/Cookies", "")?
+        write_file("/brave/Default/Network/Cookies", "")?
+        assert found_in(["/chrome", "/brave"], .Default) == ["/chrome/Default/Network/Cookies"]
+        assert found_in(["/none", "/brave"], .Default) == ["/brave/Default/Network/Cookies"]
+        assert found_in(["/chrome", "/brave"], .Named("Default")) == ["/chrome/Default/Network/Cookies"]
+        assert found_in(["/chrome", "/brave"], .All) ==
+            ["/chrome/Default/Network/Cookies", "/brave/Default/Network/Cookies"]
+    }
+}
+
+test "names a profile after its directory, also for an explicit Network/Cookies path" {
+    assert database_at("/d/Profile 4/Network/Cookies").profile == .Some("Profile 4")
+    assert database_at("/d/Profile 4/Cookies").profile == .Some("Profile 4")
+    assert database_at("/d/Network/copy.db").profile == .Some("Network")
+}
+
+test "resolves linux Chromium DBs from XDG config roots" {
+    provide { std.sys.MemFs, std.sys.Env.Test, LinuxPlatform } {
+        std.sys.Env.Test.set("HOME", "/home/me")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/xdg")
+        write_file("/xdg/BraveSoftware/Brave-Browser/Default/Cookies", "")?
+        assert found_in(chromium_roots(.Brave), .Default) == ["/xdg/BraveSoftware/Brave-Browser/Default/Cookies"]
+        write_file("/home/me/custom-profile/Network/Cookies", "")?
+        assert found_in(chromium_roots(.Brave), .Named("~/custom-profile")) == ["/home/me/custom-profile/Network/Cookies"]
+    }
+}
+
+test "finds the profiles of snap and flatpak browsers on linux" {
+    provide { std.sys.MemFs, std.sys.Env.Test, LinuxPlatform } {
+        std.sys.Env.Test.set("HOME", "/h")
+        write_file("/h/snap/chromium/common/chromium/Default/Cookies", "")?
+        write_file("/h/.var/app/com.google.Chrome/config/google-chrome/Default/Cookies", "")?
+        write_file("/h/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/Default/Cookies", "")?
+        assert found_in(chromium_roots(.Chromium), .Default).len() == 1
+        assert found_in(chromium_roots(.Chrome), .Default).len() == 1
+        assert found_in(chromium_roots(.Brave), .Default).len() == 1
+    }
+}
+
+test "ignores a relative XDG_CONFIG_HOME for Edge on Linux" {
+    provide { std.sys.MemFs, std.sys.Env.Test, LinuxPlatform } {
+        std.sys.Env.Test.set("HOME", "/home/me")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "relative-xdg")
+        assert chromium_roots(.Edge) == ["/home/me/.config/microsoft-edge"]
+    }
+}
+
+test "reports a refused folder during all-profile discovery" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        provide { LockedFs("/protected/chrome", .Denied) } {
+            let warnings: Vec<str> = []
+            assert chromium_databases(["/protected/chrome"], .All, mut warnings).is_empty()
+            assert warnings == [
+                "Permission denied reading Chromium profile data at /protected/chrome/Local State.",
+                "Permission denied reading Chromium profile data at /protected/chrome.",
+            ]
+        }
+    }
+}
+
+test "does not turn unrelated filesystem failures into permission warnings" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        provide { LockedFs("/missing/chrome", .NotFound) } {
+            let warnings: Vec<str> = []
+            assert chromium_databases(["/missing/chrome"], .All, mut warnings).is_empty()
+            assert warnings.is_empty()
+        }
+    }
+}

@@ -1,0 +1,74 @@
+namespace cookie_scoop
+
+priv fn is_sent(host: str, domain: str, host_only: bool) -> bool {
+    in_scope(sent_to(["https://$host/"]), domain, host_only)
+}
+
+test "origins drop the path, duplicates and invalid extras" {
+    assert origins_of(["https://example.com/path"]) == ["https://example.com/"]
+    assert origins_of(["https://example.com", "https://other.com"]) == ["https://example.com/", "https://other.com/"]
+    assert origins_of(["https://chatgpt.com/path", "https://chatgpt.com/foo", "https://chatgpt.com/", "not a url", "not-a-url", ""]) == ["https://chatgpt.com/"]
+}
+
+test "an invalid first URL leaves the others" {
+    assert origins_of(["not a url", "https://chatgpt.com/"]) == ["https://chatgpt.com/"]
+    assert origins_of(["not a url"]).is_empty()
+}
+
+test "opaque origins are dropped" {
+    assert origins_of(["file:///etc/hosts"]).is_empty()
+    assert origins_of(["about:blank"]).is_empty()
+    assert origins_of(["https://example.com/", "file:///other", "about:blank"]) == ["https://example.com/"]
+}
+
+test "a domain cookie is sent to the domain and its subdomains, in any case and with or without a dot" {
+    for domain in ["example.com", ".example.com", "Example.COM"] {
+        for host in ["example.com", "sub.example.com", "a.b.example.com", "Example.COM"] { assert is_sent(host, domain, false) }
+        for host in ["other.com", "notexample.com", "com"] { assert !is_sent(host, domain, false) }
+    }
+}
+
+test "a host-only cookie is sent to its host alone" {
+    assert is_sent("chatgpt.com", "chatgpt.com", true)
+    assert !is_sent("a.chatgpt.com", "chatgpt.com", true)
+}
+
+test "the host-only and domain rules hold across host name depths" {
+    for domain in ["example.com", "service.example.co.uk", "LOCALHOST"] {
+        let shouted = std.text.ascii_upper_str(domain)
+        assert is_sent(shouted, domain, true)
+        assert is_sent(shouted, domain, false)
+        for prefix in ["a", "deep.branch", "mixed-Case"] {
+            assert !is_sent("$prefix.$domain", domain, true)
+            assert is_sent("$prefix.$domain", domain, false)
+            assert !is_sent("not-$domain", domain, false)
+        }
+    }
+}
+
+test "a subtree holds the domain and what is below it, and no parent, sibling or look-alike" {
+    let scope = Scope.Within("app.example.com")
+    for domain in ["app.example.com", ".app.example.com", "auth.app.example.com", ".AUTH.app.example.com"] {
+        assert in_scope(scope, domain, true)
+        assert in_scope(scope, domain, false)
+    }
+    for domain in [".example.com", "other.example.com", "notapp.example.com", ""] { assert !in_scope(scope, domain, false) }
+}
+
+test "a domain is lowered, trimmed, freed of outer dots and made ASCII" {
+    assert plain_domain(" .APP.example.com. \n")? == "app.example.com"
+    assert plain_domain("bücher.example")? == "xn--bcher-kva.example"
+}
+
+test "what is no plain host name is refused as a domain" {
+    let long = std.text.repeat("a", 64)
+    let cases: Vec<str> = ["", " \t\n", " . ", "https://example.com", "example.com:443", "*.example.com", "a..example.com", "x/example.com", "bad_host", "a%2eb.com", "$long.com"]
+    for domain in cases { assert (try plain_domain(domain)).err() == .Some(Error.InvalidDomain) }
+}
+
+test "names are trimmed, and none given means every name" {
+    let filter = Filter { scope: .Within("a"), names: name_set([" sid ", "", "  "]), include_expired: false, now_ms: 0 }
+    assert wants_name(filter, "sid") && !wants_name(filter, "other")
+    filter.names = name_set(["", " "])
+    assert wants_name(filter, "other") && !wants_name(filter, "")
+}

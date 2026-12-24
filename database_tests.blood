@@ -1,0 +1,111 @@
+namespace cookie_scoop
+
+priv fn names_in(path: str, table: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { ReadProblem } {
+    let read = read_table(path, "SELECT * FROM $table", .UserVersion)?
+    let names: Vec<str> = []
+    for row in 0..read.rows.len() { names.push(text_at(read.rows, row, "name") ?? "") }
+    names.sort()
+    names
+}
+
+priv fn problem_with(path: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    match (try read_table(path, "SELECT * FROM cookies", .MetaTable)) {
+        .Ok(_) => "",
+        .Err(e) => e.text.clone(),
+    }
+}
+
+test "a database's user_version and meta version are read" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        firefox_database("/f/cookies.sqlite", 16, [FirefoxRow { host: "example.com" }])?
+        chromium_database("/c/Cookies", 24, [ChromiumRow { host: "example.com", value: "v" }])?
+        assert read_table("/f/cookies.sqlite", "SELECT * FROM moz_cookies", .UserVersion)?.version == 16
+        assert read_table("/c/Cookies", "SELECT * FROM cookies", .MetaTable)?.version == 24
+        assert read_table("/c/Cookies", "SELECT * FROM cookies", .UserVersion)?.version == 0
+        assert read_table("/f/cookies.sqlite", "SELECT * FROM moz_cookies", .MetaTable)?.version == 0
+    }
+}
+
+test "rows still in SQLite's write-ahead log are read, and nothing is left behind" {
+    provide { std.sys.SystemFs } {
+        let database = fixture("firefox-live/cookies.sqlite")?
+        let log = fixture("firefox-live/cookies.sqlite-wal")?
+        provide { std.sys.MemFs, std.sys.Env.Test } {
+            std.sys.Fs.make_dir_all(SCRATCH)?
+            write_bytes("/p/cookies.sqlite", database)?
+            write_bytes("/p/cookies.sqlite-wal", log)?
+            assert names_in("/p/cookies.sqlite", "moz_cookies")? == ["newest", "settled"]
+            assert std.sys.Fs.read("/p/cookies.sqlite")? == database
+            assert std.sys.Fs.read("/p/cookies.sqlite-wal")? == log
+            assert std.sys.Fs.list("/p")?.len() == 2
+            assert std.sys.Fs.list(SCRATCH)?.is_empty()
+        }
+    }
+}
+
+test "an idle database in WAL mode, without a log, is read and left as it was" {
+    provide { std.sys.SystemFs } {
+        let database = fixture("chromium-idle/Cookies")?
+        provide { std.sys.MemFs, std.sys.Env.Test } {
+            std.sys.Fs.make_dir_all(SCRATCH)?
+            write_bytes("/p/Cookies", database)?
+            assert names_in("/p/Cookies", "cookies")? == ["newest", "settled"]
+            assert std.sys.Fs.read("/p/Cookies")? == database
+            assert std.sys.Fs.list("/p")?.len() == 1
+            assert std.sys.Fs.list(SCRATCH)?.is_empty()
+        }
+    }
+}
+
+test "a stale shared-memory index beside the log is not used" {
+    provide { std.sys.SystemFs } {
+        let database = fixture("chromium-live/Cookies")?
+        let log = fixture("chromium-live/Cookies-wal")?
+        provide { std.sys.MemFs, std.sys.Env.Test } {
+            std.sys.Fs.make_dir_all(SCRATCH)?
+            write_bytes("/p/Cookies", database)?
+            write_bytes("/p/Cookies-wal", log)?
+            write_file("/p/Cookies-shm", "not an index")?
+            assert names_in("/p/Cookies", "cookies")? == ["newest", "settled"]
+        }
+    }
+}
+
+test "a failed copy is reported and removes the temporary folder" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all(SCRATCH)?
+        assert problem_with("/p/Cookies").starts_with("could not copy the database: ")
+        assert std.sys.Fs.list(SCRATCH)?.is_empty()
+
+        chromium_database("/p/Cookies", 24, [ChromiumRow { host: "example.com", value: "v" }])?
+        std.sys.Fs.make_dir_all("/p/Cookies-wal")?
+        assert problem_with("/p/Cookies").starts_with("could not copy the database: ")
+        assert std.sys.Fs.list(SCRATCH)?.is_empty()
+    }
+}
+
+test "a file that is no database is reported" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all(SCRATCH)?
+        let page: Vec<u8> = []
+        for _ in 0..4096 { page.push('x') }
+        write_bytes("/p/Cookies", page)?
+        assert problem_with("/p/Cookies") == "file is not a database"
+        assert std.sys.Fs.list(SCRATCH)?.is_empty()
+    }
+}
+
+test "a linked database is read with the log beside the real file" {
+    provide { std.sys.SystemFs } {
+        let database = fixture("chromium-live/Cookies")?
+        let log = fixture("chromium-live/Cookies-wal")?
+        provide { std.sys.MemFs, std.sys.Env.Test } {
+            std.sys.Fs.make_dir_all(SCRATCH)?
+            std.sys.Fs.make_dir_all("/link")?
+            write_bytes("/real/Cookies", database)?
+            write_bytes("/real/Cookies-wal", log)?
+            std.sys.Fs.symlink("/real/Cookies", "/link/Cookies")?
+            assert names_in("/link/Cookies", "cookies")? == ["newest", "settled"]
+        }
+    }
+}

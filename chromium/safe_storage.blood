@@ -1,0 +1,148 @@
+namespace cookie_scoop
+
+/// The password a Chromium browser encrypts its cookies with, as the system names it.
+@derive(Eq)
+pub struct SafeStorageItem {
+    pub browser: ChromiumBrowser
+    pub platform: std.os.Os
+    pub service: str
+    pub account: str
+}
+
+@derive(Eq)
+pub enum SafeStorageReply {
+    Password(str)
+    /// Why there is none. The text becomes a warning, so keep secrets out of it.
+    Missing(str)
+}
+
+/// Stops the whole read. It carries no message, so a secret cannot leak through it.
+@derive(Copy, Eq)
+pub struct SafeStorageRefusal {}
+
+/// Looks up Safe Storage passwords. It is asked only when a wanted cookie needs one.
+///
+/// To cache passwords or to bring your own, write `layer Mine: SafeStorage needs { SafeStorage }`
+/// and call `SafeStorage.lookup` inside it for the system's answer.
+pub service SafeStorage default SafeStorage.System {
+    fn lookup(item: SafeStorageItem, timeout_ms: u64) -> SafeStorageReply fails { SafeStorageRefusal };
+}
+
+/// Asks the macOS Keychain through `security`, or a Linux keyring through `secret-tool` or
+/// `kwallet-query`. macOS may show a permission prompt.
+pub layer SafeStorage.System: SafeStorage needs { std.sys.Process, std.sys.Env } {
+    fn lookup(item: SafeStorageItem, timeout_ms: u64) -> SafeStorageReply {
+        match item.platform {
+            .MacOs => keychain_password(item, timeout_ms),
+            .Linux => keyring_password(item, timeout_ms),
+            _ => .Missing("this platform has no Safe Storage lookup"),
+        }
+    }
+}
+
+priv fn keychain_password(item: SafeStorageItem, timeout_ms: u64) -> SafeStorageReply needs { std.sys.Process } {
+    let found = run_helper(
+        "security",
+        ["find-generic-password", "-w", "-a", item.account.clone(), "-s", item.service.clone()],
+        timeout_ms,
+    )
+    if succeeded(found) { return .Password(found.stdout.trim()) }
+    let reason = found.stderr.trim()
+    if !reason.is_empty() { return .Missing(reason) }
+    match found.code {
+        .Some(code) => .Missing("exit $code"),
+        .None => .Missing("stopped by a signal"),
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Keyring {
+    Gnome
+    KWallet
+    Basic
+}
+
+priv fn keyring_password(item: SafeStorageItem, timeout_ms: u64) -> SafeStorageReply
+    needs { std.sys.Process, std.sys.Env } {
+    let (application, variable) = match item.browser {
+        .Edge => ("msedge", "SWEET_COOKIE_EDGE_SAFE_STORAGE_PASSWORD"),
+        .Chromium => ("chromium", "SWEET_COOKIE_CHROMIUM_SAFE_STORAGE_PASSWORD"),
+        .Brave => ("brave", "SWEET_COOKIE_BRAVE_SAFE_STORAGE_PASSWORD"),
+        _ => ("chrome", "SWEET_COOKIE_CHROME_SAFE_STORAGE_PASSWORD"),
+    }
+    if setting(variable) is .Some(password) { return .Password(password) }
+    match chosen_keyring() {
+        .Basic => .Password(""),
+        .Gnome => gnome_password(item, application, timeout_ms),
+        .KWallet => kwallet_password(item, timeout_ms),
+    }
+}
+
+priv fn chosen_keyring() -> Keyring needs { std.sys.Env } {
+    match std.text.ascii_lower_str(setting("SWEET_COOKIE_LINUX_KEYRING") ?? "") {
+        "gnome" => return .Gnome,
+        "kwallet" => return .KWallet,
+        "basic" => return .Basic,
+        _ => {}
+    }
+    for desktop in (std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "").split(":") {
+        if std.text.ascii_lower_str(desktop.trim()) == "kde" { return .KWallet }
+    }
+    if setting("KDE_FULL_SESSION") is .Some(_) { .KWallet } else { .Gnome }
+}
+
+/// Current browsers file the password under an application name, older ones under a service.
+priv fn gnome_password(item: SafeStorageItem, application: str, timeout_ms: u64) -> SafeStorageReply
+    needs { std.sys.Process } {
+    let by_application = run_helper("secret-tool", ["lookup", "application", application.clone()], timeout_ms)
+    if succeeded(by_application) && !by_application.stdout.trim().is_empty() {
+        return .Password(by_application.stdout.trim())
+    }
+    let by_service = run_helper(
+        "secret-tool",
+        ["lookup", "service", item.service.clone(), "account", item.account.clone()],
+        timeout_ms,
+    )
+    if succeeded(by_service) && !by_service.stdout.trim().is_empty() {
+        return .Password(by_service.stdout.trim())
+    }
+    .Missing("Failed to read Linux keyring via secret-tool; v11 cookies may be unavailable.")
+}
+
+priv fn kwallet_password(item: SafeStorageItem, timeout_ms: u64) -> SafeStorageReply
+    needs { std.sys.Process, std.sys.Env } {
+    let daemon = match setting("KDE_SESSION_VERSION") ?? "" {
+        "6" => "kwalletd6",
+        "5" => "kwalletd5",
+        _ => "kwalletd",
+    }
+    let wallet = network_wallet(daemon, timeout_ms)
+    let answer = run_helper(
+        "kwallet-query",
+        ["--read-password", item.service.clone(), "--folder", "${item.account} Keys", wallet],
+        timeout_ms,
+    )
+    let printed = answer.stdout.trim()
+    if !succeeded(answer) || printed.is_empty() || std.text.ascii_lower_str(printed).starts_with("failed to read") {
+        return .Missing("Failed to read Linux keyring via kwallet-query; v11 cookies may be unavailable.")
+    }
+    .Password(printed)
+}
+
+priv const DEFAULT_WALLET: str = "kdewallet"
+
+priv fn network_wallet(daemon: str, timeout_ms: u64) -> str needs { std.sys.Process } {
+    let answer = run_helper(
+        "dbus-send",
+        [
+            "--session",
+            "--print-reply=literal",
+            "--dest=org.kde.$daemon",
+            "/modules/$daemon",
+            "org.kde.KWallet.networkWallet",
+        ],
+        timeout_ms,
+    )
+    let wallet = answer.stdout.replace("\"", "").trim()
+    if !succeeded(answer) || wallet.is_empty() { DEFAULT_WALLET } else { wallet }
+}

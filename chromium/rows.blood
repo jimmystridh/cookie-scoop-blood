@@ -1,0 +1,152 @@
+namespace cookie_scoop
+
+/// Databases from this version on start each encrypted value with a hash of its host.
+priv const HOST_BINDING_VERSION: i64 = 24
+
+/// How many cookies were left out, by reason.
+@derive(Copy)
+priv struct ChromiumLosses {
+    partitioned: u64 = 0
+    wrong_host: u64 = 0
+    app_bound: u64 = 0
+    undecryptable: u64 = 0
+    malformed: u64 = 0
+    untyped_value: bool = false
+}
+
+/// The wanted cookies of one Chromium database.
+priv fn read_chromium_database(path: str, source: Source, browser: ChromiumBrowser, filter: Filter, mut ring: KeyRing) -> Extraction
+    needs { std.sys.Fs, std.sys.Env, SafeStorage } fails { Error } {
+    let table = read_table(path, "SELECT * FROM cookies ORDER BY expires_utc DESC", .MetaTable) catch {
+        ReadProblem { text } => return Extraction { warnings: ["Failed reading Chromium cookies: $text"] }
+    }
+    let missing = missing_column(table.rows, ["name", "value", "host_key", "path", "expires_utc", "encrypted_value"])
+    if missing is .Some(column) {
+        return Extraction { warnings: ["Failed reading Chromium cookies: no such column: $column"] }
+    }
+    let cookies: Vec<Cookie> = []
+    let warnings: Vec<str> = []
+    let losses = ChromiumLosses {}
+    for row in 0..table.rows.len() {
+        let found = chromium_cookie(table, row, source, browser, filter, mut ring, mut losses, mut warnings)?
+        if found is .Some(cookie) { cookies.push(cookie) }
+    }
+    for warning in loss_warnings(losses) { warnings.push(warning.clone()) }
+    Extraction { cookies: without_duplicates(move cookies), warnings }
+}
+
+priv fn chromium_cookie(
+    table: TableRead,
+    row: u64,
+    source: Source,
+    browser: ChromiumBrowser,
+    filter: Filter,
+    mut ring: KeyRing,
+    mut losses: ChromiumLosses,
+    mut warnings: Vec<str>,
+) -> Option<Cookie> needs { SafeStorage } fails { Error } {
+    let rows = table.rows
+    let name = text_at(rows, row, "name")
+    let host_key = text_at(rows, row, "host_key")
+    if name is .None || host_key is .None {
+        losses.malformed += 1
+        return .None
+    }
+    let name = name ?? ""
+    let host_key = host_key ?? ""
+    let host_only = !host_key.starts_with(".")
+    if !wants_name(filter, name) || !in_scope(filter.scope, host_key, host_only) { return .None }
+    if !(text_at(rows, row, "top_frame_site_key") ?? "").trim().is_empty() {
+        losses.partitioned += 1
+        return .None
+    }
+    let expires = unix_expiry(number_at(rows, row, "expires_utc") ?? 0)
+    if !is_current(filter, expires) { return .None }
+    let value = text_at(rows, row, "value") ?? ""
+    if value.is_empty() {
+        let bound_host: Option<str> = if table.version >= HOST_BINDING_VERSION { .Some(host_key.clone()) } else { .None }
+        let opened = opened_value(rows, row, browser, bound_host, mut ring, mut losses, mut warnings)?
+        let .Some(text) = opened else { return .None }
+        value = text
+    }
+    let path = text_at(rows, row, "path") ?? ""
+    .Some(Cookie {
+        name,
+        value,
+        domain: .Some(bare_domain(host_key)),
+        host_only: .Some(host_only),
+        path: .Some(if path.is_empty() { "/" } else { path }),
+        expires,
+        secure: .Some((number_at(rows, row, "is_secure") ?? 0) != 0),
+        http_only: .Some((number_at(rows, row, "is_httponly") ?? 0) != 0),
+        same_site: chromium_same_site(rows, row),
+        source: .Some(source.clone()),
+    })
+}
+
+/// The decrypted `encrypted_value`. A cookie without one was never given a value and is skipped.
+priv fn opened_value(
+    rows: bsqlite.RowSet,
+    row: u64,
+    browser: ChromiumBrowser,
+    bound_host: Option<str>,
+    mut ring: KeyRing,
+    mut losses: ChromiumLosses,
+    mut warnings: Vec<str>,
+) -> Option<str> needs { SafeStorage } fails { Error } {
+    let .Some(cell) = cell_named(rows, row, "encrypted_value") else { return .None }
+    if cell is .Null { return .None }
+    let .Some(sealed) = cell.as_blob() else {
+        losses.untyped_value = true
+        return .None
+    }
+    if sealed.is_empty() { return .None }
+    match unseal_for(mut ring, browser, sealed, bound_host, mut warnings)? {
+        .Value(text) => .Some(text),
+        .NoKey => .None,
+        .WrongHost => {
+            losses.wrong_host += 1
+            .None
+        }
+        .Unreadable => {
+            if seal_version(sealed) == .Some(.V20) { losses.app_bound += 1 } else { losses.undecryptable += 1 }
+            .None
+        }
+    }
+}
+
+priv fn loss_warnings(losses: ChromiumLosses) -> Vec<str> {
+    let warnings: Vec<str> = []
+    if losses.partitioned != 0 { warnings.push("${losses.partitioned} partitioned Chromium cookie(s) were excluded.") }
+    if losses.wrong_host != 0 { warnings.push("${losses.wrong_host} Chromium cookie(s) failed host binding verification.") }
+    if losses.app_bound != 0 {
+        warnings.push("${losses.app_bound} Chromium cookie(s) use v20 App-Bound Encryption and could not be decrypted.")
+    }
+    if losses.undecryptable != 0 { warnings.push("${losses.undecryptable} Chromium cookie(s) could not be decrypted.") }
+    if losses.untyped_value { warnings.push("Chromium cookie encrypted_value is in an unsupported type.") }
+    if losses.malformed != 0 { warnings.push("${losses.malformed} malformed Chromium cookie row(s) were skipped.") }
+    warnings
+}
+
+/// An unspecified policy has no value here, although browsers treat it as `Lax`.
+priv fn chromium_same_site(rows: bsqlite.RowSet, row: u64) -> Option<SameSite> {
+    if number_at(rows, row, "samesite") is .Some(policy) {
+        return match policy {
+            0 => .Some(SameSite.None),
+            1 => .Some(.Lax),
+            2 => .Some(.Strict),
+            _ => .None,
+        }
+    }
+    same_site_named(text_at(rows, row, "samesite") ?? "")
+}
+
+/// The policy called `text` in any case. Chrome's extensions say `no_restriction` for `None`.
+priv fn same_site_named(text: str) -> Option<SameSite> {
+    match std.text.ascii_lower_str(text.trim()) {
+        "strict" => .Some(.Strict),
+        "lax" => .Some(.Lax),
+        "none" | "no_restriction" => .Some(SameSite.None),
+        _ => .None,
+    }
+}

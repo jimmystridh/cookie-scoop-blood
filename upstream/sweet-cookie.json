@@ -1,0 +1,391 @@
+{
+  "public_api": {
+    "cli flags": [
+      "--browser",
+      "--browsers",
+      "--chrome-profile",
+      "--chromium-browser",
+      "--debug",
+      "--edge-profile",
+      "--firefox-profile",
+      "--format",
+      "--help",
+      "--include-expired",
+      "--inline-file",
+      "--inline-json",
+      "--mode",
+      "--name",
+      "--origin",
+      "--profile",
+      "--safari-cookies-file",
+      "--timeout-ms",
+      "--version",
+      "-h"
+    ],
+    "packages/core/src/index.ts": [
+      "export { getCookies, getCookiesForDomain, toCookieHeader }",
+      "export { ALL_PROFILES }",
+      "export type { AllProfiles, BrowserName, Cookie, CookieHeaderOptions, CookieMode, CookieSameSite, GetCookiesOptions, GetCookiesForDomainOptions, GetCookiesResult, ProfileType, SafeStorageTarget, SafeStoragePasswordResolver, }"
+    ],
+    "packages/core/src/public.ts": [
+      "export async function getCookies(options: GetCookiesOptions): Promise<GetCookiesResult>",
+      "export async function getCookiesForDomain( options: GetCookiesForDomainOptions, ): Promise<GetCookiesResult>",
+      "export function toCookieHeader( cookies: readonly Cookie[], options: CookieHeaderOptions = {}, ): string"
+    ],
+    "packages/core/src/types.ts": [
+      "export type BrowserName = \"chrome\" | \"edge\" | \"firefox\" | \"safari\"",
+      "export type CookieSameSite = \"Strict\" | \"Lax\" | \"None\"",
+      "export interface Cookie { /** Cookie name (required). */ name: string; /** Cookie value (required; may be empty string). */ value: string; /** Hostname without leading dot (e.g. `example.com`). */ domain?: string; /** True when the browser stored this cookie for exactly one host. */ hostOnly?: boolean; /** Path (defaults to `/` when omitted). */ path?: string; /** * Optional URL form. Useful when a cookie is host-only or when `domain` is not known. * If present, it should be a valid origin URL like `https://example.com`. */ url?: string; /** Unix timestamp in seconds. Omit for session cookies. */ expires?: number; secure?: boolean; httpOnly?: boolean; sameSite?: CookieSameSite; source?: { browser: BrowserName; /** Optional profile identifier when resolved from a profile. */ profile?: string; /** Optional origin that produced this cookie (implementation detail). */ origin?: string; /** Optional store identifier (implementation detail; e.g. extension cookie store). */ storeId?: string; }; }",
+      "export type CookieMode = \"merge\" | \"first\"",
+      "export const ALL_PROFILES = Symbol(\"sweet-cookie.ALL_PROFILES\")",
+      "export type AllProfiles = typeof ALL_PROFILES",
+      "export type ProfileType = string | string[] | AllProfiles",
+      "export type PathType = string | string[]",
+      "export interface SafeStorageTarget { readonly browser: \"chrome\" | \"edge\" | \"brave\" | \"arc\" | \"chromium\" | \"dia\"; readonly platform: \"darwin\" | \"linux\"; readonly service: string; readonly account: string; }",
+      "export type SafeStoragePasswordResolver = ( target: SafeStorageTarget, lookup: () => Promise<string | undefined>, ) => string | undefined | Promise<string | undefined>",
+      "export interface GetCookiesOptions { /** * Primary URL used to derive default origin filtering. * Must include a protocol (e.g. `https://example.com/`). */ url: string; /** * Additional origins to include when filtering cookies. * Useful for OAuth/SSO flows where cookies are set on multiple domains. */ origins?: string[]; /** Allowlist of cookie names. When omitted, all matching cookies are returned. */ names?: string[]; /** * Which browser backends to try, in order. * Defaults to `chrome`, `safari`, `firefox` (and is also configurable via env). */ browsers?: BrowserName[]; /** Alias for chromeProfile (common case). */ profile?: ProfileType; /** * Chrome/Chromium profile selector. * * Accepted values: * - profile directory name like `Default` / `Profile 2` * - profile display name from Chromium `Local State` (for example `Work`) * - a path to a profile directory * - a path to a cookie DB file (`.../Network/Cookies` or `.../Cookies`) * - array of any values above * - `ALL_PROFILES` sentinel to discover all local profiles */ chromeProfile?: ProfileType; /** * Microsoft Edge profile selector. * * Accepted values: * - profile directory name like `Default` / `Profile 2` * - profile display name from Chromium `Local State` (for example `Work`) * - a path to a profile directory * - a path to a cookie DB file (`.../Network/Cookies` or `.../Cookies`) * - array of any values above * - `ALL_PROFILES` sentinel to discover all local profiles */ edgeProfile?: ProfileType; /** * Firefox profile selector (profile name or filesystem path). * If a directory is provided, `cookies.sqlite` is resolved within it. * Accepts `ALL_PROFILES` to discover all local profiles. */ firefoxProfile?: ProfileType; /** Override path to Safari Cookies.binarycookies (for tests / debugging). */ safariCookiesFile?: PathType; /** * Specific Chromium browser to target on macOS or Linux. * When set, only that browser's keychain entry/root will be tried (avoids multiple password prompts). * When omitted, the macOS `chrome` backend checks Chrome and Brave roots by default. * On Linux, the backend checks Google Chrome roots by default; select Chromium or Brave * explicitly to search their native and container roots. Arc and Dia are macOS-only. * Only used when `browsers` includes 'chrome'. */ chromiumBrowser?: \"chrome\" | \"brave\" | \"arc\" | \"chromium\" | \"dia\"; /** * Caller-owned in-memory Safe Storage resolution on macOS/Linux. Runs before * environment overrides; lookup() uses the existing environment/OS lookup. * Undefined falls back to lookup(); errors reject extraction without fallback. * Sweet Cookie never caches passwords across resolver invocations. */ safeStoragePassword?: SafeStoragePasswordResolver; /** Include expired cookies (default: false). */ includeExpired?: boolean; /** Timeout for OS helper calls (keychain/keyring/DPAPI). */ timeoutMs?: number; /** Emit extra provider warnings (no raw cookie values). */ debug?: boolean; /** Merge cookies across backends (`merge`) or return first successful backend (`first`). */ mode?: CookieMode; /** * Inline cookie payload source. Commonly a file path exported by the extension. * If it looks like a file path, Sweet Cookie will attempt to read it. */ inlineCookiesFile?: string; /** Inline cookie payload as JSON string (either `Cookie[]` or `{ cookies: Cookie[] }`). */ inlineCookiesJson?: string; /** Inline cookie payload as base64-encoded JSON. */ inlineCookiesBase64?: string; }",
+      "export interface GetCookiesResult { cookies: Cookie[]; /** * Non-fatal warnings from providers (missing keyring tools, schema drift, unsupported cookies, etc). * Never includes raw cookie values. */ warnings: string[]; }",
+      "export type GetCookiesForDomainOptions = Omit<GetCookiesOptions, \"url\" | \"origins\"> & { domain: string; url?: never; origins?: never; }",
+      "export interface CookieHeaderOptions { /** If true, keeps the first cookie value per name and drops duplicates. */ dedupeByName?: boolean; /** Sorting strategy for the emitted header. */ sort?: \"name\" | \"none\"; }"
+    ]
+  },
+  "repository": "https://github.com/steipete/sweet-cookie.git",
+  "revision": "fdde9a7d77f2ddf93f1693609f006698b8a40dd8",
+  "schema_version": 1,
+  "source_sha256": {
+    "packages/core/src/bun-sqlite.d.ts": "4133291fb7351498535628d6acf2fb5e0a85b267f206750d6d32ae9a9f75098b",
+    "packages/core/src/cli.ts": "95abe99ab0308bc1ebb4554401b5dab1b431cc71c6d6cfbedfdb08dd942bd826",
+    "packages/core/src/index.ts": "9a30f68245cdf3d3360eadbbdb8538edf02ae9a4163808741c1106043f629170",
+    "packages/core/src/providers/chrome.ts": "b4f303d77faa58b5e2fb957d101a8b462905dcf15bc884678b750be74eb6fd40",
+    "packages/core/src/providers/chromeSqlite/crypto.ts": "557fd512c50649ce113e93a5ec6a97a292ce83536659523b9b9343fade7598f5",
+    "packages/core/src/providers/chromeSqlite/linuxKeyring.ts": "f4e77508ae9ae47e1736122b5407865b27a01d864664faaf32fc21c51e5137c4",
+    "packages/core/src/providers/chromeSqlite/shared.ts": "96c21fef2359d916f44b8b8dd2b027f62961141de6fdf05d3a8dbd3af356c2d3",
+    "packages/core/src/providers/chromeSqlite/windowsDpapi.ts": "c56832bf6b017c70c221eaf3a155c862e1d1f370b590f890bb0f7e4356eb3c12",
+    "packages/core/src/providers/chromeSqliteLinux.ts": "9fc9308a5ec599223a88e779eb94b86d7c2648e90c3c21a62f2cb43c421d7540",
+    "packages/core/src/providers/chromeSqliteMac.ts": "80ec444167225aa1903d6a85b48ee79b9c392bf60349b76c8ce7c4baf4cbc3ba",
+    "packages/core/src/providers/chromeSqliteWindows.ts": "a584de663a8ced0a84ffe654b3a8389fe2879ddf04919da7b586e30bbcabcfd2",
+    "packages/core/src/providers/chromium/linuxPaths.ts": "a71d6073850b65e3e03d8a67c7acc46191e8922da362ab0438a71b0dee060df9",
+    "packages/core/src/providers/chromium/linuxTargets.ts": "2f09e66a8dd9952b28c70665dad90a00995b57da1531d0a6b010d84ec0d15cd2",
+    "packages/core/src/providers/chromium/macosKeychain.ts": "9e88cf945e0969fd87f78faf58f6aa8aba39ae9b451153c5a915ed4627227b99",
+    "packages/core/src/providers/chromium/paths.ts": "aba55c1c98ea70f321835efacd9e86cf82a961dc948daf86276a9bc087baa738",
+    "packages/core/src/providers/chromium/safeStorage.ts": "a06ac4c0e36fb82ea316bbd382be695bf5a7617c916d3044144212ae7850efdd",
+    "packages/core/src/providers/chromium/windowsMasterKey.ts": "0c95e96cd9c5ecd34746a117647b448c35b68d496bc36fcbb285b8fa81178903",
+    "packages/core/src/providers/chromium/windowsPaths.ts": "87c3bd30a8b9d0ab6b9786a4ce886b61670463db4ed57f29eed3eb90b13c79a8",
+    "packages/core/src/providers/edge.ts": "a5d6c33af677771e0463c883dc2213fec85a46d7bdd49b40ffe747776033a521",
+    "packages/core/src/providers/edgeSqliteLinux.ts": "3682e822832894e6982feb02e1db5ead6bb75a26083060ec9e74f662fcf404be",
+    "packages/core/src/providers/edgeSqliteMac.ts": "2f5c0e5f15c6188a03439e793b4bc815e899357e51603439320244a9a9593cc9",
+    "packages/core/src/providers/edgeSqliteWindows.ts": "59a6215dab1c8265f2cd8a79300f841de40c54551a5a53bb85310884b793f38a",
+    "packages/core/src/providers/firefoxSqlite.ts": "f83ed53d765854cc641232eeb7df0759e7a2eeadf0e6ddb1a817160fd7bc5c51",
+    "packages/core/src/providers/inline.ts": "0107327fc64922e4a6f14636051dfce76aa06b0ace000b8dca41f9da639b7541",
+    "packages/core/src/providers/safariBinaryCookies.ts": "e27a4269da04b2124fd145f171e3d2c9ec7878d482c3257b5d1684f3d0b93104",
+    "packages/core/src/public.ts": "6a3a0f5b5209a81c808ee85f6fed926e6891632d5396c3d52b4efd2b7bcc27ee",
+    "packages/core/src/types.ts": "65b1e74f245f42802ab9c03629710a5f6454eadfa3ba2b4804214f640c6f156d",
+    "packages/core/src/util/base64.ts": "8a406b43736fb0bab0bdb7b98b5ea8480de0fa6d6ddbfc8654b16779996cb386",
+    "packages/core/src/util/cookieSelection.ts": "bd67cc4d281740f1049bbe0e1dfc1e4bd77084577906df38017fc715a8098cf0",
+    "packages/core/src/util/exec.ts": "837302b1bf0f7bc65c52b0ca87fd055246fb75770c7062c2377f222e3fa265e5",
+    "packages/core/src/util/expire.ts": "2824642bf2202ffffcbe2306d3ceb4595f39124544e998158faf586c7e920405",
+    "packages/core/src/util/fs.ts": "aa9353fe17b0d06a7b3ffcf8b84e195702b6a4ecdcb76bdc3175105997ece4fb",
+    "packages/core/src/util/hostMatch.ts": "cc48a5844c88e28961e794fd15ae488da727527ad3e2e9eb10616ab18e60874e",
+    "packages/core/src/util/nodeSqlite.ts": "c533e30fa2a200d8073d76a74678c8f8bc72e9268fccc9cb0c5333d1a214138b",
+    "packages/core/src/util/origins.ts": "061f43141a67d4011e64ddf5903e29e4fd62b1f1c2d2cca57e527a3b209576c7",
+    "packages/core/src/util/runtime.ts": "7dd4a032467aedafefd4ebf6a7e130dbddf39b4b7e58afa69a4198009dacbf5a",
+    "packages/core/src/util/sqliteHosts.ts": "b660615b1566d74f6d7775fb2e06ba962e31853b0889b6641b3285cc4ef2d4fb"
+  },
+  "tests": {
+    "apps/extension/tests/cookie-export.test.ts": [
+      "preserves explicit host-only scope",
+      "excludes cookies carrying partition provenance",
+      "keeps cookies without partition provenance",
+      "keeps scope as an independent key coordinate"
+    ],
+    "apps/extension/tests/preview.test.ts": [
+      "masks short and long values identically",
+      "limits the sample and groups missing domains without reading values",
+      "has no sample when the export is empty"
+    ],
+    "packages/core/tests-bun/firefoxSqlite.bun.test.ts": [
+      "firefox sqlite provider reads via bun:sqlite",
+      "firefox sqlite provider reads schemas without isolation columns",
+      "firefox sqlite provider reads schema 16 expiry in milliseconds"
+    ],
+    "packages/core/tests/chrome.test.ts": [
+      "delegates to the platform provider"
+    ],
+    "packages/core/tests/chromeSqliteCrypto.test.ts": [
+      "detects Chromium encrypted value prefixes",
+      "decrypts AES-128-CBC v10 and strips hash prefix when requested",
+      "derives AES-128-CBC keys with a custom salt",
+      "tries multiple AES-128-CBC keys (strict UTF-8 decode)",
+      "decrypts AES-256-GCM v10 and strips hash prefix when requested"
+    ],
+    "packages/core/tests/chromeSqliteLinux.integration.test.ts": [
+      "decrypts v10 and v11 cookies from a real sqlite DB",
+      "decrypts a Chromium v11 cookie with the Chromium keyring identity",
+      "decrypts an unpinned explicit Brave v11 cookie with the Brave keyring identity"
+    ],
+    "packages/core/tests/chromeSqliteLinux.test.ts": [
+      "does not resolve the macOS-only %s target on Linux",
+      "keeps unpinned default discovery scoped to Chrome",
+      "discovers a Chrome Flatpak default profile when unpinned",
+      "discovers every $browser root with ALL_PROFILES",
+      "preserves Brave identity for an unpinned explicit cookie database",
+      "preserves Chromium identity for an unpinned explicit cookie database",
+      "lets a pinned Chromium identity override explicit-path inference",
+      "keeps unpinned ALL_PROFILES discovery scoped to Chrome"
+    ],
+    "packages/core/tests/chromeSqliteMac.integration.test.ts": [
+      "decrypts v10 cookies from a real sqlite DB",
+      "reads a real sqlite schema without partition-provenance columns",
+      "decrypts a generic custom profile with its explicit $browser Keychain target",
+      "decrypts v11 pepper-salted and v10 saltysalt-salted cookies from a real sqlite DB"
+    ],
+    "packages/core/tests/chromeSqliteMac.keychain.test.ts": [
+      "binds every generic custom profile path to its explicit Chromium browser",
+      "passes timeoutMs through to the Keychain lookup",
+      "uses the default Keychain timeout when timeoutMs is omitted",
+      "uses the Brave keychain entry when the DB path points at Brave",
+      "binds the targeted Chromium root and Keychain for a custom path",
+      "searches the Dia root and keychain when chromiumBrowser is dia",
+      "defaults to Chrome and Brave roots when chromiumBrowser is omitted",
+      "preserves permission warnings alongside readable Chromium results"
+    ],
+    "packages/core/tests/chromeSqliteMac.test.ts": [
+      "reads + decrypts cookies via node:sqlite + macOS keychain stub",
+      "uses plaintext value when present (no decryption)",
+      "normalizes SameSite strings from sqlite rows",
+      "returns warnings when keychain lookup fails",
+      "returns warnings when keychain password is empty",
+      "returns warnings when node:sqlite fails",
+      "skips invalid encrypted_value payloads",
+      "returns warnings when the Chrome cookie DB is missing",
+      "filters expired cookies when includeExpired is false",
+      "skips cookies that do not match the requested origins",
+      "filters by allowlist",
+      "reads via bun:sqlite when bun runtime detected",
+      "returns warnings when bun:sqlite fails"
+    ],
+    "packages/core/tests/chromeSqliteShared.integration.test.ts": [
+      "reads large Chromium expiries without overflow and orders them numerically"
+    ],
+    "packages/core/tests/chromeSqliteShared.test.ts": [
+      "preserves host scope and excludes partitioned cookies",
+      "reads ordinary cookies when partition-provenance columns are absent",
+      "passes stripHashPrefix based on meta.version",
+      "supports BigInt sqlite rows without dropping cookies",
+      "supports string sqlite rows without dropping cookies",
+      "distinguishes v20 failures from other undecryptable values"
+    ],
+    "packages/core/tests/chromeSqliteWindows.integration.test.ts": [
+      "decrypts v10 AES-GCM cookies using DPAPI-wrapped master key"
+    ],
+    "packages/core/tests/chromiumHostBinding.integration.test.ts": [
+      "verifies the raw host hash with GCM=%s",
+      "preserves pre-24 cookies with GCM=%s"
+    ],
+    "packages/core/tests/chromiumPathPermissions.test.ts": [
+      "reports %s during all-profile discovery",
+      "does not turn unrelated filesystem failures into permission warnings"
+    ],
+    "packages/core/tests/chromiumPaths.test.ts": [
+      "handles generic path helpers",
+      "resolves cookies DBs from explicit files, profile directories, and roots",
+      "keeps omitted Chromium profile on Default and uses sentinel for all profile DBs",
+      "uses the first root with Default when Chromium profile is omitted",
+      "resolves linux Chromium DBs from XDG config roots and explicit paths",
+      "derives Linux profile names from explicit Network/Cookies DB paths",
+      "ignores a relative XDG_CONFIG_HOME for Edge on Linux",
+      "resolves Windows Chromium DBs and Local State fallbacks",
+      "derives Windows profile names from explicit Network/Cookies DB paths"
+    ],
+    "packages/core/tests/cli.test.ts": [
+      "parses a bare domain and browser/header options",
+      "parses profile, origin, mode, and inline options",
+      "parses backend-specific profile and inline variants",
+      "parses dia as a valid --chromium-browser",
+      "rejects invalid browsers",
+      "omits unspecified options and keeps the last explicit value",
+      "rejects missing and blank --%s values",
+      "rejects an empty --%s list",
+      "rejects a blank target or a repeated blank filter",
+      "prints the installed version without a target",
+      "returns usage without a target or on request",
+      "reports invalid arguments %j",
+      "formats cookie header output",
+      "runs with inline JSON and writes JSON output",
+      "routes usage and parse errors to the expected streams"
+    ],
+    "packages/core/tests/domainSubtree.integration.test.ts": [
+      "exports a synthetic %s subtree without widening stored scope"
+    ],
+    "packages/core/tests/domainSubtree.test.ts": [
+      "preserves original scopes and excludes parents, siblings and unscoped cookies",
+      "keeps URL selection unchanged",
+      "keeps name filtering",
+      "rejects an invalid selector %s before reading a browser",
+      "rejects URL/origins composition %j",
+      "normalizes Unicode domain names"
+    ],
+    "packages/core/tests/edgeSqliteMac.test.ts": [
+      "discovers Default profile and decrypts cookies via Keychain password",
+      "decrypts v11 pepper-salted cookies from a custom Edge profile"
+    ],
+    "packages/core/tests/firefoxSqlite.bunShim.test.ts": [
+      "uses bun:sqlite when bun runtime detected"
+    ],
+    "packages/core/tests/firefoxSqlite.integration.test.ts": [
+      "reads schema $schema expiry units",
+      "preserves session cookies and enforces millisecond and year-9999 boundaries"
+    ],
+    "packages/core/tests/firefoxSqlite.test.ts": [
+      "preserves host scope and excludes partitioned or container-scoped cookies",
+      "reads ordinary cookies when isolation-provenance columns are absent",
+      "reads cookies via node:sqlite",
+      "drops impossible far-future Firefox expiry values",
+      "accepts a direct cookies.sqlite path",
+      "resolves profile by name from default Profiles root",
+      "auto-picks a default-release profile when no profile is specified",
+      "reads every Firefox profile when ALL_PROFILES is specified",
+      "handles unreadable profile roots gracefully",
+      "filters by allowlist",
+      "returns a warning when the database is missing",
+      "returns a warning when node:sqlite fails",
+      "resolves a default profile from the $layout root",
+      "skips non-profile directories before selecting a Snap default",
+      "reads profiles across every native and container root with ALL_PROFILES",
+      "resolves profiles at $XDG_CONFIG_HOME/mozilla/firefox when set",
+      "resolves profiles at ~/.config/mozilla/firefox when XDG_CONFIG_HOME is unset",
+      "treats an empty XDG_CONFIG_HOME as unset",
+      "ignores a relative XDG_CONFIG_HOME per the XDG spec",
+      "falls back to the legacy ~/.mozilla/firefox path when no XDG profile exists",
+      "uses only the first default profile root unless ALL_PROFILES is requested",
+      "resolves a named profile at the XDG root",
+      "resolves a named profile at the legacy root when only legacy is populated",
+      "returns no cookies when neither root has a Firefox profile"
+    ],
+    "packages/core/tests/firefoxSqlitePaths.integration.test.ts": [
+      "reads a database from %s",
+      "returns identical cookies from cookies.sqlite and backup.sqlite",
+      "keeps cookies from suffix-named databases in different directories",
+      "resolves parent traversal after following a symlink"
+    ],
+    "packages/core/tests/helperTimeouts.test.ts": [
+      "passes getCookies timeouts to Linux %s helpers",
+      "passes timeouts through the Linux %s wrapper",
+      "passes getCookies timeouts to Windows %s helpers"
+    ],
+    "packages/core/tests/inline.test.ts": [
+      "accepts { cookies } JSON and filters by host",
+      "does not send host-only cookies to subdomains",
+      "rejects inline cookies carrying partition or container provenance",
+      "rejects every supported non-empty isolation marker and accepts empty markers",
+      "accepts base64 payloads",
+      "accepts file payloads and allowlists names",
+      "can infer domain from cookie.url"
+    ],
+    "packages/core/tests/largeOrigins.integration.test.ts": [
+      "reads large origin lists with %s without broadening cookie scope"
+    ],
+    "packages/core/tests/linuxKeyring.test.ts": [
+      "selects KWallet for a KDE desktop",
+      "selects GNOME when the desktop is not KDE",
+      "honors an explicit keyring backend",
+      "returns password from service/account lookup when available (Chrome)",
+      "falls back to application lookup when service/account returns empty (Chrome)",
+      "falls back to application lookup when service/account returns empty (Edge)",
+      "falls back to application lookup when service/account returns empty (Brave)",
+      "returns warning when both lookups fail",
+      "uses env override when set",
+      "uses Brave env override when set",
+      "uses Chromium env override when set",
+      "uses exact secret-tool service/account arguments for $app",
+      "uses exact secret-tool application arguments for $app",
+      "uses exact KWallet service and folder arguments for $app",
+      "returns empty password for basic backend"
+    ],
+    "packages/core/tests/nodeSqlite.test.ts": [
+      "returns false for malformed node versions",
+      "restores the original warning handler after overlapping imports",
+      "keeps an application handler installed while sqlite loads",
+      "restores the handler on import failure and allows a retry",
+      "caches imports and suppresses only sqlite experimental warnings"
+    ],
+    "packages/core/tests/proveLinuxBrowser.test.ts": [
+      "reports KWallet after completing a KDE proof without secret-tool"
+    ],
+    "packages/core/tests/public.test.ts": [
+      "returns inline cookies first (and filters by name)",
+      "tries inline sources in order until one yields cookies",
+      "preserves inline scope and excludes isolation through the public API",
+      "does not fall back to browser stores after rejecting inline isolation %j",
+      "fails closed when the target URL has no filterable origin",
+      "respects SWEET_COOKIE_BROWSERS env when browsers are not provided",
+      "ignores unknown tokens in SWEET_COOKIE_BROWSERS and invalid SWEET_COOKIE_MODE",
+      "supports edge backend and uses SWEET_COOKIE_EDGE_PROFILE",
+      "supports SWEET_COOKIE_SOURCES and falls back to SWEET_COOKIE_CHROME_PROFILE for edge",
+      "passes chromiumBrowser through to the chrome provider",
+      "reads every selected Chrome profile as one backend result",
+      "keeps same-name cookies from different selected profiles",
+      "keeps same-name cookies from different Chromium roots for one selected profile",
+      "keeps host-only and domain cookies with the same name, domain, and path",
+      "uses ALL_PROFILES as the explicit all-profile selector",
+      "keeps all-profile cookies from different Chromium roots with the same profile name",
+      "passes Safari-specific options through to the safari provider",
+      "merges browser sources and dedupes by name+domain+path",
+      "preserves multi-profile cookies without re-adding lower-priority browser duplicates",
+      "mode=first returns the first non-empty browser result",
+      "toCookieHeader() sorts and can dedupe by name",
+      "toCookieHeader() can preserve order"
+    ],
+    "packages/core/tests/safariBinaryCookies.test.ts": [
+      "decodes Cookies.binarycookies",
+      "preserves Safari domain-cookie scope",
+      "does not send Safari host-only cookies to subdomains",
+      "filters expired cookies when includeExpired=false",
+      "filters by allowlist",
+      "skips cookies without a domain",
+      "reports warnings for unreadable files",
+      "returns empty for invalid file header",
+      "returns empty for invalid page header",
+      "handles cookie records that are too small",
+      "handles pages with cookieCount=0",
+      "handles cookie records with invalid size",
+      "domain subtree selects stored Safari scope %s"
+    ],
+    "packages/core/tests/safeStorage.integration.test.ts": [
+      "decrypts synthetic databases through the public resolver without OS lookups"
+    ],
+    "packages/core/tests/safeStorage.test.ts": [
+      "lets the caller retain a password and performs no hidden cross-call caching",
+      "memoizes an explicit lookup and undefined fallback only within one invocation",
+      "redacts callback exceptions and fails without default lookup",
+      "identifies each macOS service and falls back to the next one",
+      "runs before Linux environment overrides while lookup preserves their precedence",
+      "permits an explicit empty Linux password and preserves default warnings"
+    ],
+    "packages/core/tests/util.test.ts": [
+      "normalizeOrigins() dedupes and drops invalid extras",
+      "normalizeOrigins() returns [] for invalid base url",
+      "normalizeOrigins() drops opaque origins (file://, about:blank)",
+      "normalizeExpiration() handles seconds/ms/chromium microseconds",
+      "hostMatchesCookieDomain() matches subdomains",
+      "hostMatchesCookieDomain() requires exact matches for host-only cookies",
+      "obeys the host-only and domain-cookie matching laws across hostname depths",
+      "tryDecodeBase64Json() decodes base64 strings",
+      "tryDecodeBase64Json() decodes base64url strings",
+      "tryDecodeBase64Json() returns null for non-json or empty input",
+      "readTextFileIfExists() reads files only",
+      "execCapture() captures stdout/stderr and supports timeouts",
+      "returns the child exit code and its diagnostic on failure",
+      "supportsReadBigInts() matches the DatabaseSync constructor option versions"
+    ],
+    "packages/core/tests/windowsMasterKey.test.ts": [
+      "returns an error when Local State is missing",
+      "returns parse errors for malformed Local State JSON",
+      "returns an error when encrypted_key is missing",
+      "returns an error when encrypted_key is missing the DPAPI prefix",
+      "surfaces DPAPI failures",
+      "returns the unprotected key on success"
+    ]
+  },
+  "version": "0.6.0"
+}

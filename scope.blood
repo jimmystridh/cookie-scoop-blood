@@ -1,0 +1,130 @@
+namespace cookie_scoop
+
+/// Which stored domains are wanted.
+priv enum Scope {
+    /// Cookies a browser would send to one of the hosts. `parents` holds each host and every
+    /// domain above it.
+    SentTo { hosts: Set<str>, parents: Set<str> }
+    /// Cookies stored for the domain or anything below it.
+    Within(str)
+}
+
+/// What a cookie must satisfy to be returned.
+priv struct Filter {
+    scope: Scope
+    names: Set<str>
+    include_expired: bool
+    now_ms: i64
+}
+
+priv const OPAQUE_ORIGIN: str = "null"
+
+/// `scheme://host[:port]/` for each URL that has an origin, without duplicates.
+priv fn origins_of(urls: [str]) -> Vec<str> {
+    let origins: Vec<str> = []
+    for url in urls {
+        let parsed = std.url.parse(url.trim()) catch { std.Malformed { .. } => continue }
+        let origin = parsed.origin()
+        if origin == OPAQUE_ORIGIN { continue }
+        origin.push("/")
+        if !origins.contains(origin) { origins.push(move origin) }
+    }
+    origins
+}
+
+priv fn host_of(url: str) -> Option<str> {
+    let parsed = std.url.parse(url.trim()) catch { std.Malformed { .. } => return .None }
+    if parsed.host.is_empty() { .None } else { .Some(parsed.host.clone()) }
+}
+
+priv fn sent_to(origins: [str]) -> Scope {
+    let hosts: Set<str> = Set.new()
+    let parents: Set<str> = Set.new()
+    for origin in origins {
+        let .Some(host) = host_of(origin) else { continue }
+        let rest = host.clone()
+        while !rest.is_empty() {
+            let above = match (try std.text.split_once(rest, ".")).ok() {
+                .Some(cut) => cut.after.clone(),
+                .None => "",
+            }
+            let _ = parents.insert(move rest)
+            rest = above
+        }
+        let _ = hosts.insert(move host)
+    }
+    .SentTo { hosts, parents }
+}
+
+/// Whether a cookie stored for `domain` is wanted.
+priv fn in_scope(scope: Scope, domain: str, host_only: bool) -> bool {
+    match scope {
+        .SentTo { hosts, parents } => {
+            if host_only {
+                hosts.contains(bare_domain(domain))
+            } else {
+                parents.contains(std.text.ascii_lower_str(without_one_dot(domain)))
+            }
+        }
+        .Within(root) => {
+            let stored = bare_domain(domain)
+            stored == root || stored.ends_with(".$root")
+        }
+    }
+}
+
+/// `domain` in lower case, without leading dots.
+priv fn bare_domain(domain: str) -> str {
+    let start: u64 = 0
+    while start < domain.len() && domain.byte(start) == '.' { start += 1 }
+    std.text.ascii_lower_str(domain[start..].clone())
+}
+
+priv fn without_one_dot(domain: str) -> str {
+    if domain.starts_with(".") { domain[1..].clone() } else { domain.clone() }
+}
+
+priv const MAX_DOMAIN_LEN: u64 = 253
+priv const MAX_LABEL_LEN: u64 = 63
+
+/// The ASCII form of a plain host name, allowing one dot at either end.
+priv fn plain_domain(text: str) -> str fails { Error } {
+    let name = without_one_dot(text.trim())
+    if name.ends_with(".") { name = name[..name.len() - 1].clone() }
+    if name.is_empty() || name.contains("/") || name.contains("%") { fail .InvalidDomain }
+    let ascii = std.url.domain_to_ascii(name) catch { std.Malformed { .. } => fail .InvalidDomain }
+    ascii = std.text.ascii_lower_str(ascii)
+    if ascii.is_empty() || ascii.len() > MAX_DOMAIN_LEN { fail .InvalidDomain }
+    for label in ascii.split(".") {
+        if !is_host_label(label) { fail .InvalidDomain }
+    }
+    ascii
+}
+
+priv fn is_host_label(label: str) -> bool {
+    if label.is_empty() || label.len() > MAX_LABEL_LEN { return false }
+    if label.starts_with("-") || label.ends_with("-") { return false }
+    for i in 0..label.len() {
+        let c = label.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { return false }
+    }
+    true
+}
+
+/// Trimmed names without the blank ones.
+priv fn name_set(names: [str]) -> Set<str> {
+    let set: Set<str> = Set.new()
+    for name in names {
+        let trimmed = name.trim()
+        if !trimmed.is_empty() { let _ = set.insert(move trimmed) }
+    }
+    set
+}
+
+priv fn wants_name(filter: Filter, name: str) -> bool {
+    !name.is_empty() && (filter.names.is_empty() || filter.names.contains(name))
+}
+
+priv fn is_current(filter: Filter, expires: Option<i64>) -> bool {
+    filter.include_expired || (expires ?? std.i64.MAX) >= filter.now_ms / 1_000
+}

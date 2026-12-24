@@ -1,0 +1,94 @@
+namespace cookie_scoop
+
+/// A browser that stores its cookies the way Firefox does.
+@derive(Copy, Eq)
+pub enum FirefoxBuild {
+    Release
+    Beta
+    Developer
+    Nightly
+    /// Read on macOS only.
+    Zen
+}
+
+/// Every known build.
+pub fn FirefoxBuild.all() -> Vec<FirefoxBuild> { [.Release, .Beta, .Developer, .Nightly, .Zen] }
+
+/// The command-line name, such as `beta`.
+pub fn FirefoxBuild.id(build: FirefoxBuild) -> str {
+    match build {
+        .Release => "release",
+        .Beta => "beta",
+        .Developer => "developer",
+        .Nightly => "nightly",
+        .Zen => "zen",
+    }
+}
+
+/// The name people know it by.
+pub fn FirefoxBuild.label(build: FirefoxBuild) -> str {
+    match build {
+        .Release => "Firefox",
+        .Beta => "Firefox Beta",
+        .Developer => "Firefox Developer Edition",
+        .Nightly => "Firefox Nightly",
+        .Zen => "Zen",
+    }
+}
+
+/// The build with this [[FirefoxBuild.id]].
+pub fn FirefoxBuild.parse(text: str) -> Option<FirefoxBuild> {
+    let wanted = std.text.ascii_lower_str(text.trim())
+    for build in FirefoxBuild.all() {
+        if build.id() == wanted { return .Some(build) }
+    }
+    .None
+}
+
+priv const INI_LIMIT: u64 = 65_536
+
+/// Whether `build` was the last to open the profile. The Firefox channels share their profile
+/// folder, and a profile no installed channel claims counts as the release's.
+priv fn owns_profile(build: FirefoxBuild, directory: str) -> bool needs { std.sys.Fs } {
+    if build is .Zen { return true }
+    let owner = remoting_name(directory)
+    match build {
+        .Release => owner is .None || owner == .Some("firefox") || owner == .Some("firefox-esr"),
+        .Beta => owner == .Some("firefox-beta"),
+        .Developer => owner == .Some("firefox-dev"),
+        .Nightly => owner == .Some("firefox-nightly"),
+        .Zen => true,
+    }
+}
+
+/// The `RemotingName` of the application that last opened the profile.
+priv fn remoting_name(directory: str) -> Option<str> needs { std.sys.Fs } {
+    let compatibility = ini_text(std.path.join(directory, "compatibility.ini"))?
+    let applications: Vec<str> = []
+    if ini_value(compatibility, "LastAppDir") is .Some(browser) && browser.starts_with("/") {
+        if (try std.path.parent(browser)).ok() is .Some(resources) { applications.push(resources) }
+    }
+    if ini_value(compatibility, "LastPlatformDir") is .Some(resources) && resources.starts_with("/") {
+        applications.push(resources)
+    }
+    for resources in applications {
+        let .Some(application) = ini_text(std.path.join(resources, "application.ini")) else { continue }
+        if ini_value(application, "RemotingName") is .Some(name) && !name.is_empty() {
+            return .Some(std.text.ascii_lower_str(name))
+        }
+    }
+    .None
+}
+
+priv fn ini_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
+    let end = if bytes.len() > INI_LIMIT { INI_LIMIT } else { bytes.len() }
+    (try std.text.from_utf8_slice(bytes[..end])).ok()
+}
+
+priv fn ini_value(text: str, name: str) -> Option<str> {
+    for line in text.lines() {
+        if line.starts_with("$name=") { return .Some(line[name.len() + 1..].trim()) }
+    }
+    .None
+}

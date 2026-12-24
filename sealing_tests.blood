@@ -1,0 +1,50 @@
+namespace cookie_scoop
+
+/// Encrypts with AES-128-CBC and PKCS#7, as Chromium does when it stores a cookie.
+priv fn seal_aes128_cbc(key: [u8], iv: [u8], plain: [u8]) -> Vec<u8> {
+    let padded = std.slice.to_vec(plain)
+    let padding = AES_BLOCK_LEN - plain.len() % AES_BLOCK_LEN
+    for _ in 0..padding { padded.push(padding.to_u8()) }
+    seal_aes128_blocks(key, iv, padded)
+}
+
+/// The forward cipher over whole blocks. `crypto_tests.blood` holds it to SP 800-38A.
+priv fn seal_aes128_blocks(key: [u8], iv: [u8], plain: [u8]) -> Vec<u8> {
+    let schedule = expand_aes128_key(key)
+    let sealed: Vec<u8> = []
+    for block in 0..plain.len() / AES_BLOCK_LEN {
+        let start = block * AES_BLOCK_LEN
+        let state: [u8; 16] = [0; 16]
+        for i in 0..AES_BLOCK_LEN {
+            let chained = if start == 0 { iv[i] } else { sealed[start - AES_BLOCK_LEN + i] }
+            state[i] = plain[start + i] ^ chained
+        }
+        add_round_key(schedule, 0, mut state)
+        for round in 1..=AES128_ROUNDS {
+            let shifted: [u8; 16] = [0; 16]
+            for column in 0..4 {
+                for row in 0..4 { shifted[column * 4 + row] = SBOX[state[((column + row) % 4) * 4 + row].to_u64()] }
+            }
+            state = shifted
+            if round < AES128_ROUNDS { mix_columns(mut state) }
+            add_round_key(schedule, round, mut state)
+        }
+        sealed.push_bytes(state)
+    }
+    sealed
+}
+
+priv fn mix_columns(mut state: [u8; 16]) {
+    for column in 0..4 {
+        let at = column * 4
+        let a = state[at]
+        let b = state[at + 1]
+        let c = state[at + 2]
+        let d = state[at + 3]
+        let all = a ^ b ^ c ^ d
+        state[at] = a ^ all ^ doubled(a ^ b)
+        state[at + 1] = b ^ all ^ doubled(b ^ c)
+        state[at + 2] = c ^ all ^ doubled(c ^ d)
+        state[at + 3] = d ^ all ^ doubled(d ^ a)
+    }
+}

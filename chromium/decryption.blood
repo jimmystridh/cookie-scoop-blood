@@ -1,0 +1,179 @@
+namespace cookie_scoop
+
+priv const KEY_LEN: u64 = 16
+priv const CBC_IV: [u8; 16] = [0x20; 16]
+priv const DEFAULT_SALT: str = "saltysalt"
+/// The salt of values macOS writes with the `v11` prefix.
+priv const MAC_V11_SALT: str = "pepper"
+priv const MAC_ITERATIONS: u32 = 1_003
+priv const LINUX_ITERATIONS: u32 = 1
+/// The password Chromium uses on Linux when it has no keyring.
+priv const LINUX_FIXED_PASSWORD: str = "peanuts"
+priv const VERSION_LEN: u64 = 3
+priv const HOST_HASH_LEN: u64 = 32
+
+/// The `vNN` prefix of an encrypted value.
+@derive(Copy, Eq)
+priv enum SealVersion {
+    V10
+    V11
+    /// App-Bound Encryption, which only the browser itself can undo.
+    V20
+    Other
+}
+
+priv enum Unsealed {
+    Value(str)
+    Unreadable
+    /// The value was encrypted for another host than its row names.
+    WrongHost
+    /// No password, which a warning already explains.
+    NoKey
+}
+
+/// The version of an encrypted value. `.None` when it has no version prefix.
+priv fn seal_version(sealed: [u8]) -> Option<SealVersion> {
+    if sealed.len() < VERSION_LEN || sealed[0] != 'v' { return .None }
+    match (sealed[1], sealed[2]) {
+        ('1', '0') => .Some(.V10),
+        ('1', '1') => .Some(.V11),
+        ('2', '0') => .Some(.V20),
+        (a, b) => if is_digit(a) && is_digit(b) { .Some(.Other) } else { .None },
+    }
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn cookie_key(password: str, salt: str, iterations: u32) -> Vec<u8> {
+    pbkdf2_hmac_sha1(password, salt, iterations, KEY_LEN)
+}
+
+/// Decrypts with the first key that fits. `bound_host` is the row's exact host when the database is
+/// new enough to bind values to it.
+priv fn unseal(sealed: [u8], keys: [Vec<u8>], bound_host: Option<str>) -> Unsealed {
+    let failure: Unsealed = .Unreadable
+    for key in keys {
+        let plain = open_aes128_cbc(key, CBC_IV, sealed[VERSION_LEN..]) catch { BadCiphertext {} => continue }
+        match cookie_text(plain, bound_host) {
+            .Value(text) => return .Value(text),
+            .WrongHost => { failure = .WrongHost },
+            _ => {},
+        }
+    }
+    failure
+}
+
+/// The cookie value inside decrypted bytes, after checking and removing the host hash.
+priv fn cookie_text(plain: [u8], bound_host: Option<str>) -> Unsealed {
+    let start: u64 = 0
+    if bound_host is .Some(host) {
+        let hash = std.crypto.sha256(host)
+        if plain.len() < HOST_HASH_LEN || plain[..HOST_HASH_LEN] != hash[..] { return .WrongHost }
+        start = HOST_HASH_LEN
+    }
+    while start < plain.len() && plain[start] < ' ' { start += 1 }
+    match (try std.text.from_utf8_slice(plain[start..])).ok() {
+        .Some(text) => .Value(text),
+        .None => .Unreadable,
+    }
+}
+
+priv struct BrowserKeys {
+    browser: ChromiumBrowser
+    v10: Vec<Vec<u8>>
+    v11: Vec<Vec<u8>>
+}
+
+/// The keys of the browsers read so far. Each password is looked up once, and not before a cookie
+/// needs it.
+priv struct KeyRing {
+    platform: std.os.Os
+    timeout_ms: u64
+    held: Vec<BrowserKeys> = []
+}
+
+/// Decrypts one value. A failed password lookup adds one warning per browser.
+priv fn unseal_for(mut ring: KeyRing, browser: ChromiumBrowser, sealed: [u8], bound_host: Option<str>, mut warnings: Vec<str>) -> Unsealed
+    needs { SafeStorage } fails { Error } {
+    let version = seal_version(sealed)
+    if ring.platform is .Linux {
+        return match version {
+            .Some(.V10) => unseal(sealed, linux_v10_keys(), bound_host),
+            .Some(.V11) => {
+                let at = browser_keys(mut ring, browser, mut warnings)?
+                unseal(sealed, ring.held[at].v11, bound_host)
+            }
+            _ => .Unreadable,
+        }
+    }
+    let .Some(prefixed) = version else { return cookie_text(sealed, bound_host) }
+    if prefixed is .V20 { return .Unreadable }
+    let at = browser_keys(mut ring, browser, mut warnings)?
+    let keys = if prefixed is .V11 { ring.held[at].v11.clone() } else { ring.held[at].v10.clone() }
+    if keys.is_empty() { .NoKey } else { unseal(sealed, keys, bound_host) }
+}
+
+priv fn linux_v10_keys() -> Vec<Vec<u8>> {
+    [cookie_key(LINUX_FIXED_PASSWORD, DEFAULT_SALT, LINUX_ITERATIONS), cookie_key("", DEFAULT_SALT, LINUX_ITERATIONS)]
+}
+
+/// Where the ring holds the browser's keys, after looking them up if needed.
+priv fn browser_keys(mut ring: KeyRing, browser: ChromiumBrowser, mut warnings: Vec<str>) -> u64
+    needs { SafeStorage } fails { Error } {
+    for i in 0..ring.held.len() {
+        if ring.held[i].browser == browser { return i }
+    }
+    let keys = if ring.platform is .Linux {
+        linux_keys(browser, ring.timeout_ms, mut warnings)?
+    } else {
+        mac_keys(browser, ring.timeout_ms, mut warnings)?
+    }
+    ring.held.push(move keys)
+    ring.held.len() - 1
+}
+
+priv fn linux_keys(browser: ChromiumBrowser, timeout_ms: u64, mut warnings: Vec<str>) -> BrowserKeys
+    needs { SafeStorage } fails { Error } {
+    let password = match ask_safe_storage(browser, .Linux, keychain_entries(browser)[0], timeout_ms)? {
+        .Password(found) => found,
+        .Missing(reason) => {
+            warnings.push(reason)
+            ""
+        }
+    }
+    let v11: Vec<Vec<u8>> = [cookie_key(password, DEFAULT_SALT, LINUX_ITERATIONS), cookie_key("", DEFAULT_SALT, LINUX_ITERATIONS)]
+    BrowserKeys { browser, v10: linux_v10_keys(), v11 }
+}
+
+priv fn mac_keys(browser: ChromiumBrowser, timeout_ms: u64, mut warnings: Vec<str>) -> BrowserKeys
+    needs { SafeStorage } fails { Error } {
+    let entries = keychain_entries(browser)
+    let label = entries[0].service.clone()
+    let reason = ""
+    for entry in entries {
+        match ask_safe_storage(browser, .MacOs, entry, timeout_ms)? {
+            .Password(password) => {
+                if password.is_empty() {
+                    warnings.push("macOS Keychain returned an empty $label password.")
+                    return BrowserKeys { browser, v10: [], v11: [] }
+                }
+                return BrowserKeys {
+                    browser,
+                    v10: [cookie_key(password, DEFAULT_SALT, MAC_ITERATIONS)],
+                    v11: [cookie_key(password, MAC_V11_SALT, MAC_ITERATIONS)],
+                }
+            }
+            .Missing(why) => { reason = why },
+        }
+    }
+    warnings.push("Failed to read macOS Keychain ($label): $reason")
+    BrowserKeys { browser, v10: [], v11: [] }
+}
+
+priv fn ask_safe_storage(browser: ChromiumBrowser, platform: std.os.Os, entry: KeychainEntry, timeout_ms: u64) -> SafeStorageReply
+    needs { SafeStorage } fails { Error } {
+    let item = SafeStorageItem { browser, platform, service: entry.service.clone(), account: entry.account.clone() }
+    SafeStorage.lookup(item, timeout_ms) catch {
+        SafeStorageRefusal {} => fail .SafeStorageRefused { browser, platform }
+    }
+}

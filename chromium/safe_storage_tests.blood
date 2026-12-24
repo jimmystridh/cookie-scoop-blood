@@ -1,0 +1,261 @@
+namespace cookie_scoop
+
+priv struct KeyringCase {
+    browser: ChromiumBrowser
+    service: str
+    account: str
+    application: str
+}
+
+priv fn keyring_cases() -> Vec<KeyringCase> {
+    [
+        KeyringCase { browser: .Chrome, service: "Chrome Safe Storage", account: "Chrome", application: "chrome" },
+        KeyringCase { browser: .Chromium, service: "Chromium Safe Storage", account: "Chromium", application: "chromium" },
+        KeyringCase { browser: .Brave, service: "Brave Safe Storage", account: "Brave", application: "brave" },
+        KeyringCase { browser: .Edge, service: "Microsoft Edge Safe Storage", account: "Microsoft Edge", application: "msedge" },
+    ]
+}
+
+priv fn item_for(browser: ChromiumBrowser, platform: std.os.Os) -> SafeStorageItem {
+    let entry = keychain_entries(browser)[0].clone()
+    SafeStorageItem { browser, platform, service: entry.service, account: entry.account }
+}
+
+priv const SECRET_TOOL_WARNING: str = "Failed to read Linux keyring via secret-tool; v11 cookies may be unavailable."
+priv const KWALLET_WARNING: str = "Failed to read Linux keyring via kwallet-query; v11 cookies may be unavailable."
+
+test "selects KWallet for a KDE desktop" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CURRENT_DESKTOP", "GNOME:KDE")
+        assert chosen_keyring() == .KWallet
+        std.sys.Env.Test.set("XDG_CURRENT_DESKTOP", "")
+        std.sys.Env.Test.set("KDE_FULL_SESSION", "true")
+        assert chosen_keyring() == .KWallet
+    }
+}
+
+test "selects GNOME when the desktop is not KDE" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("SWEET_COOKIE_LINUX_KEYRING", "")
+        std.sys.Env.Test.set("XDG_CURRENT_DESKTOP", "GNOME")
+        std.sys.Env.Test.set("KDE_FULL_SESSION", "")
+        assert chosen_keyring() == .Gnome
+    }
+}
+
+test "honors an explicit keyring backend" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("SWEET_COOKIE_LINUX_KEYRING", "basic")
+        std.sys.Env.Test.set("XDG_CURRENT_DESKTOP", "KDE")
+        std.sys.Env.Test.set("KDE_FULL_SESSION", "true")
+        assert chosen_keyring() == .Basic
+    }
+}
+
+test "uses exact secret-tool application arguments for each browser" {
+    for case in keyring_cases() {
+        provide { std.sys.Env.Test, ScriptedCommands, StubProcess } {
+            replies_with("lookup application ${case.application}", "application-password\n")
+            assert keyring_password(item_for(case.browser, .Linux), 3_000) == .Password("application-password")
+            assert Commands.lines() == ["secret-tool lookup application ${case.application}"]
+        }
+    }
+}
+
+test "falls back to exact secret-tool service and account arguments when application returns empty" {
+    for case in keyring_cases() {
+        provide { std.sys.Env.Test, ScriptedCommands, StubProcess } {
+            replies_with("lookup application", "")
+            replies_with("lookup service", "service-password\n")
+            assert keyring_password(item_for(case.browser, .Linux), 3_000) == .Password("service-password")
+            assert Commands.lines() == [
+                "secret-tool lookup application ${case.application}",
+                "secret-tool lookup service ${case.service} account ${case.account}",
+            ]
+        }
+    }
+}
+
+test "returns a warning when both lookups come back empty or fail" {
+    provide { std.sys.Env.Test, ScriptedCommands, StubProcess } {
+        replies_with("secret-tool", "")
+        assert keyring_password(item_for(.Chrome, .Linux), 3_000) == .Missing(SECRET_TOOL_WARNING.clone())
+    }
+    provide { std.sys.Env.Test, ScriptedCommands, StubProcess } {
+        replies_failing("secret-tool", 1, "missing")
+        assert keyring_password(item_for(.Chrome, .Linux), 3_000) == .Missing(SECRET_TOOL_WARNING.clone())
+    }
+}
+
+test "uses each browser's environment override without asking the keyring" {
+    provide { std.sys.Env.Test, ScriptedCommands, StubProcess } {
+        std.sys.Env.Test.set("SWEET_COOKIE_CHROME_SAFE_STORAGE_PASSWORD", "chrome-override")
+        std.sys.Env.Test.set("SWEET_COOKIE_BRAVE_SAFE_STORAGE_PASSWORD", "brave-override")
+        std.sys.Env.Test.set("SWEET_COOKIE_CHROMIUM_SAFE_STORAGE_PASSWORD", "chromium-override")
+        std.sys.Env.Test.set("SWEET_COOKIE_EDGE_SAFE_STORAGE_PASSWORD", "edge-override")
+        assert keyring_password(item_for(.Chrome, .Linux), 3_000) == .Password("chrome-override")
+        assert keyring_password(item_for(.Brave, .Linux), 3_000) == .Password("brave-override")
+        assert keyring_password(item_for(.Chromium, .Linux), 3_000) == .Password("chromium-override")
+        assert keyring_password(item_for(.Edge, .Linux), 3_000) == .Password("edge-override")
+        assert Commands.lines().is_empty()
+    }
+}
+
+test "uses exact KWallet service and folder arguments for each browser" {
+    for case in keyring_cases() {
+        provide { std.sys.Env.Test, ScriptedCommands, StubProcess } {
+            std.sys.Env.Test.set("SWEET_COOKIE_LINUX_KEYRING", "kwallet")
+            std.sys.Env.Test.set("KDE_SESSION_VERSION", "6")
+            replies_with("dbus-send", "testwallet\n")
+            replies_with("kwallet-query", "kwallet-password\n")
+            assert keyring_password(item_for(case.browser, .Linux), 3_000) == .Password("kwallet-password")
+            assert Commands.lines() == [
+                "dbus-send --session --print-reply=literal --dest=org.kde.kwalletd6 /modules/kwalletd6 org.kde.KWallet.networkWallet",
+                "kwallet-query --read-password ${case.service} --folder ${case.account} Keys testwallet",
+            ]
+        }
+    }
+}
+
+test "KWallet falls back to the default wallet, and an answer without a password is a warning" {
+    for answer in ["Failed to read entry\n", "\n"] {
+        provide { std.sys.Env.Test, ScriptedCommands, StubProcess } {
+            std.sys.Env.Test.set("SWEET_COOKIE_LINUX_KEYRING", "kwallet")
+            replies_with("kwallet-query", answer)
+            assert keyring_password(item_for(.Chrome, .Linux), 3_000) == .Missing(KWALLET_WARNING)
+            assert Commands.lines()[1].ends_with(" kdewallet")
+            assert Commands.lines()[0].contains("org.kde.kwalletd ")
+        }
+    }
+}
+
+test "returns an empty password for the basic backend" {
+    provide { std.sys.Env.Test, ScriptedCommands, StubProcess } {
+        std.sys.Env.Test.set("SWEET_COOKIE_LINUX_KEYRING", "basic")
+        assert keyring_password(item_for(.Chrome, .Linux), 3_000) == .Password("")
+        assert Commands.lines().is_empty()
+    }
+}
+
+test "names each macOS browser's own keychain entry" {
+    let expected: Vec<(ChromiumBrowser, str)> = [
+        (.Chrome, "-a Chrome -s Chrome Safe Storage"),
+        (.Brave, "-a Brave -s Brave Safe Storage"),
+        (.Arc, "-a Arc -s Arc Safe Storage"),
+        (.Chromium, "-a Chromium -s Chromium Safe Storage"),
+        (.Dia, "-a Dia -s Dia Safe Storage"),
+        (.Edge, "-a Microsoft Edge -s Microsoft Edge Safe Storage"),
+        (.Comet, "-a Comet -s Comet Safe Storage"),
+        (.Yandex, "-a Yandex -s Yandex Safe Storage"),
+        (.Opera, "-a Opera -s Opera Safe Storage"),
+        (.Aside, "-a Aside -s Aside Safe Storage"),
+        (.EgoLite, "-a ego -s ego safe storage"),
+        (.BraveOrigin, "-a Brave -s Brave Safe Storage"),
+        (.ChromeDev, "-a Chrome -s Chrome Safe Storage"),
+        (.ClaudeDesktop, "-a Claude Key -s Claude Safe Storage"),
+    ]
+    for pair in expected {
+        provide { ScriptedCommands, StubProcess } {
+            replies_with("security", "pw\n")
+            assert keychain_password(item_for(pair.0, .MacOs), 3_000) == .Password("pw")
+            assert Commands.lines() == ["security find-generic-password -w ${pair.1}"]
+        }
+    }
+}
+
+test "a keychain failure is described by its message, its exit status or its timeout" {
+    provide { ScriptedCommands, StubProcess } {
+        replies_failing("Chrome Safe Storage", 44, "The item could not be found.\n")
+        replies_failing("Brave Safe Storage", 51, "")
+        replies_never("Arc Safe Storage")
+        assert keychain_password(item_for(.Chrome, .MacOs), 100) == .Missing("The item could not be found.")
+        assert keychain_password(item_for(.Brave, .MacOs), 100) == .Missing("exit 51")
+        assert keychain_password(item_for(.Arc, .MacOs), 100) == .Missing("Timed out after 100ms")
+    }
+}
+
+/// Remembers passwords between reads, as a caller's own layer may.
+priv layer RememberingPasswords: SafeStorage needs { SafeStorage } {
+    let known: std.sync.Shared<std.sync.Mutex<Map<str, str>>> = std.sync.Shared.new_mutex<Map<str, str>>(Map.new())
+    fn lookup(item: SafeStorageItem, timeout_ms: u64) -> SafeStorageReply fails { SafeStorageRefusal } {
+        let held: Option<str> = .None
+        std.sync.Shared.with_mutex<Map<str, str>, ()>(known, |mut map: Map<str, str>| { held = map.lookup(item.service) })
+        if held is .Some(password) { return .Password(password) }
+        let reply = SafeStorage.lookup(item, timeout_ms)?
+        if reply is .Password(password) {
+            std.sync.Shared.with_mutex<Map<str, str>, ()>(known, |mut map: Map<str, str>| {
+                map.insert(item.service.clone(), password.clone())
+            })
+        }
+        reply
+    }
+}
+
+test "a caller's layer can remember passwords, and nothing else does" {
+    provide { std.sys.Env.Test, ScriptedCommands, StubProcess, SafeStorage.System } {
+        replies_with("security", "synthetic")
+        let item = item_for(.Chrome, .MacOs)
+        let _ = SafeStorage.lookup(item, 3_000)?
+        let _ = SafeStorage.lookup(item, 3_000)?
+        assert Commands.lines().len() == 2
+        provide { RememberingPasswords } {
+            assert SafeStorage.lookup(item, 3_000)? == .Password("synthetic")
+            assert SafeStorage.lookup(item, 3_000)? == .Password("synthetic")
+        }
+        assert Commands.lines().len() == 3
+    }
+}
+
+/// Knows only the password the second Edge entry names, and records what it was asked.
+priv layer SecondEntryPasswords: SafeStorage needs { Commands } {
+    fn lookup(item: SafeStorageItem, timeout_ms: u64) -> SafeStorageReply {
+        let _ = Commands.run("${item.browser.id()} ${platform_name(item.platform)} ${item.account} / ${item.service}", timeout_ms)
+        if item.service == "Microsoft Edge" { .Password("synthetic-edge") } else { .Missing("missing") }
+    }
+}
+
+test "identifies each macOS service and falls back to the next one" {
+    provide { ScriptedCommands, SecondEntryPasswords } {
+        let warnings: Vec<str> = []
+        let keys = mac_keys(.Edge, 123, mut warnings)?
+        assert warnings.is_empty()
+        assert keys.v10 == [cookie_key("synthetic-edge", "saltysalt", 1_003)]
+        assert keys.v11 == [cookie_key("synthetic-edge", "pepper", 1_003)]
+        assert Commands.lines() == [
+            "edge macos Microsoft Edge / Microsoft Edge Safe Storage",
+            "edge macos Microsoft Edge / Microsoft Edge",
+        ]
+        assert Commands.timeouts_ns() == [123, 123]
+    }
+}
+
+priv layer CallerPassword(password: str): SafeStorage {
+    fn lookup(_item: SafeStorageItem, _timeout_ms: u64) -> SafeStorageReply { .Password(password.clone()) }
+}
+
+test "a caller's layer comes before the environment, which the system layer still honors" {
+    provide { std.sys.Env.Test, ScriptedCommands, StubProcess, SafeStorage.System } {
+        std.sys.Env.Test.set("SWEET_COOKIE_BRAVE_SAFE_STORAGE_PASSWORD", "synthetic-env")
+        let item = item_for(.Brave, .Linux)
+        assert SafeStorage.lookup(item, 3_000)? == .Password("synthetic-env")
+        provide { CallerPassword("synthetic-caller") } {
+            assert SafeStorage.lookup(item, 3_000)? == .Password("synthetic-caller")
+        }
+        assert Commands.lines().is_empty()
+    }
+}
+
+test "permits an explicit empty Linux password, and warns about a missing one" {
+    provide { CallerPassword("") } {
+        let warnings: Vec<str> = []
+        let keys = linux_keys(.Chrome, 3_000, mut warnings)?
+        assert warnings.is_empty()
+        assert keys.v11[0] == cookie_key("", "saltysalt", 1)
+    }
+    provide { std.sys.Env.Test, ScriptedCommands, StubProcess, SafeStorage.System } {
+        let warnings: Vec<str> = []
+        let _ = linux_keys(.Chrome, 3_000, mut warnings)?
+        assert warnings == [SECRET_TOOL_WARNING.clone()]
+        assert Commands.lines().len() == 2
+    }
+}

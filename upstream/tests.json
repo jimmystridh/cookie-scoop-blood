@@ -1,0 +1,2036 @@
+{
+  "reasons": {
+    "windows": "Windows is not supported: no profile paths, no DPAPI master key, no AES-GCM values. Reading a browser store there is Error.UnsupportedPlatform.",
+    "node-runtime": "About loading SQLite in Node or Bun. The port has one SQLite reader.",
+    "extension": "The browser extension is not part of the port.",
+    "proof-script": "A script that proves Linux support against real browsers. The port never reads a real profile in a test.",
+    "local-storage": "Local Storage (LevelDB and Snappy) is not ported.",
+    "keychain-ui": "Whether macOS may show a keychain prompt. The port asks through the security command, which has no such switch.",
+    "swift-api": "A Swift helper without a counterpart: HTTPCookie, store and import-order labels, app bundle names, error mapping, record initializers.",
+    "domain-modes": "Contains and exact domain matching. The port selects by URL or by a domain and what is below it.",
+    "types": "The Blood types or function signatures make the case impossible to write.",
+    "application-first": "On Linux secret-tool is asked by application first and by service and account second, as the Rust crate does. sweet-cookie asks the other way round.",
+    "first-root": "A profile that is named is read from the first root that has it, as in the Rust crate. Only all profiles reads every root.",
+    "explicit-memo": "The memoized lookup function that sweet-cookie hands to a resolver. A Blood layer calls SafeStorage.System itself, and the port already asks once per browser.",
+    "strict-safari": "The source returns no cookies and says nothing. The port returns no cookies and a warning, because SweetCookieKit refuses such a file.",
+    "real-process": "The original runs real child processes. The port runs none in tests; the stubbed failure, exit status and timeout are covered.",
+    "last-value": "A repeated option is refused, as in the Rust crate. sweet-cookie takes the last one.",
+    "keeps-unknown-policy": "SweetCookieKit drops a database cookie with an unknown SameSite. The port keeps it without one, as the Rust crate and sweet-cookie do.",
+    "nameless": "A cookie without a name is never returned, as in the Rust crate and sweet-cookie. The default path is covered.",
+    "unset-policy": "SweetCookieKit reports an unset SameSite as Lax. The port leaves it out, as the Rust crate and sweet-cookie do.",
+    "no-fractions": "The port reads expiries from integer columns and from JSON that is checked first, so there is no NaN or infinity to normalize."
+  },
+  "upstreams": {
+    "cookie-scoop": {
+      "crates/cookie-scoop/src/providers/chromium/crypto.rs": {
+        "test_derive_key": {
+          "blood": [
+            "derives 16-byte keys with the iterations of each platform"
+          ]
+        },
+        "test_derive_key_macos_iterations": {
+          "blood": [
+            "derives 16-byte keys with the iterations of each platform"
+          ]
+        },
+        "test_aes128_cbc_roundtrip": {
+          "blood": [
+            "decrypts AES-128-CBC v10 and checks the host hash when the database has one"
+          ]
+        },
+        "test_aes256_gcm_roundtrip": {
+          "reason": "windows"
+        },
+        "test_unknown_prefix_as_plaintext": {
+          "blood": [
+            "a value without a version prefix is plain text on macOS and unreadable on linux"
+          ]
+        },
+        "test_unknown_prefix_strict": {
+          "blood": [
+            "a value without a version prefix is plain text on macOS and unreadable on linux"
+          ]
+        },
+        "verifies_hash_prefix_against_the_raw_host_key": {
+          "blood": [
+            "verifies the hash prefix against the raw host key"
+          ]
+        }
+      },
+      "crates/cookie-scoop/src/providers/chromium/paths.rs": {
+        "resolves_display_names_and_discovers_cookie_databases_once": {
+          "blood": [
+            "keeps an omitted profile on Default, selects by display name, and lists every profile"
+          ]
+        }
+      },
+      "crates/cookie-scoop/src/providers/inline.rs": {
+        "parses_json_array": {
+          "blood": [
+            "reads a JSON array and a wrapped object"
+          ]
+        },
+        "parses_wrapped_object": {
+          "blood": [
+            "reads a JSON array and a wrapped object"
+          ]
+        },
+        "filters_by_domain": {
+          "blood": [
+            "filters by host and by name"
+          ]
+        },
+        "filters_by_name": {
+          "blood": [
+            "filters by host and by name"
+          ]
+        },
+        "base64_encoded_json": {
+          "blood": [
+            "reads base64 payloads and files, and names in files are filtered"
+          ]
+        }
+      },
+      "crates/cookie-scoop/src/providers/safari.rs": {
+        "decode_empty_buffer": {
+          "blood": [
+            "a file cut short anywhere, or of another kind, is refused as a whole"
+          ],
+          "reason": "strict-safari"
+        },
+        "decode_wrong_magic": {
+          "blood": [
+            "a file cut short anywhere, or of another kind, is refused as a whole"
+          ],
+          "reason": "strict-safari"
+        },
+        "decode_synthetic_binary_cookies": {
+          "blood": [
+            "decodes a synthetic domain cookie"
+          ]
+        }
+      },
+      "crates/cookie-scoop/src/util/base64.rs": {
+        "standard_base64": {
+          "blood": [
+            "decodes standard and URL-safe base64, padded or not"
+          ]
+        },
+        "base64url": {
+          "blood": [
+            "decodes standard and URL-safe base64, padded or not"
+          ]
+        },
+        "invalid_base64": {
+          "blood": [
+            "what is no base64, or holds no JSON, is refused"
+          ]
+        },
+        "not_json": {
+          "blood": [
+            "what is no base64, or holds no JSON, is refused"
+          ]
+        },
+        "empty_input": {
+          "blood": [
+            "what is no base64, or holds no JSON, is refused"
+          ]
+        }
+      },
+      "crates/cookie-scoop/src/util/expire.rs": {
+        "zero_returns_none": {
+          "blood": [
+            "zero and negative expiries are session cookies"
+          ]
+        },
+        "negative_returns_none": {
+          "blood": [
+            "zero and negative expiries are session cookies"
+          ]
+        },
+        "seconds_epoch": {
+          "blood": [
+            "an expiry in seconds is kept"
+          ]
+        },
+        "milliseconds_epoch": {
+          "blood": [
+            "an expiry in milliseconds becomes seconds"
+          ]
+        },
+        "windows_epoch_microseconds": {
+          "blood": [
+            "an expiry in microseconds since 1601 becomes unix seconds"
+          ]
+        }
+      },
+      "crates/cookie-scoop/src/util/host_match.rs": {
+        "exact_match": {
+          "blood": [
+            "a domain cookie is sent to the domain and its subdomains, in any case and with or without a dot"
+          ]
+        },
+        "subdomain_match": {
+          "blood": [
+            "a domain cookie is sent to the domain and its subdomains, in any case and with or without a dot"
+          ]
+        },
+        "leading_dot": {
+          "blood": [
+            "a domain cookie is sent to the domain and its subdomains, in any case and with or without a dot"
+          ]
+        },
+        "case_insensitive": {
+          "blood": [
+            "a domain cookie is sent to the domain and its subdomains, in any case and with or without a dot"
+          ]
+        },
+        "no_match": {
+          "blood": [
+            "a domain cookie is sent to the domain and its subdomains, in any case and with or without a dot"
+          ]
+        }
+      },
+      "crates/cookie-scoop/src/util/origins.rs": {
+        "basic_origin": {
+          "blood": [
+            "origins drop the path, duplicates and invalid extras"
+          ]
+        },
+        "with_extras": {
+          "blood": [
+            "origins drop the path, duplicates and invalid extras"
+          ]
+        },
+        "dedupes": {
+          "blood": [
+            "origins drop the path, duplicates and invalid extras"
+          ]
+        },
+        "ignores_malformed": {
+          "blood": [
+            "origins drop the path, duplicates and invalid extras"
+          ]
+        }
+      },
+      "crates/cookie-scoop/tests/browser_regressions.rs": {
+        "firefox_filters_and_normalizes_modern_expiry_with_many_origins": {
+          "blood": [
+            "filters and normalizes modern expiry with many origins"
+          ]
+        },
+        "firefox_keeps_distinct_profiles_and_preserves_legacy_expiry": {
+          "blood": [
+            "keeps distinct profiles apart, reads one named twice once, and preserves legacy expiry"
+          ]
+        },
+        "opaque_urls_and_isolated_inline_payloads_fail_closed": {
+          "blood": [
+            "a URL without an origin gives nothing, whatever the sources hold",
+            "no browser is read after isolated inline cookies were excluded, but another inline source is"
+          ]
+        },
+        "chromium_verifies_host_binding_and_scope_across_many_origins": {
+          "blood": [
+            "verifies host binding and scope across many origins, and counts each kind of loss"
+          ]
+        }
+      }
+    },
+    "sweet-cookie": {
+      "apps/extension/tests/cookie-export.test.ts": {
+        "preserves explicit host-only scope": {
+          "reason": "extension"
+        },
+        "excludes cookies carrying partition provenance": {
+          "reason": "extension"
+        },
+        "keeps cookies without partition provenance": {
+          "reason": "extension"
+        },
+        "keeps scope as an independent key coordinate": {
+          "reason": "extension"
+        }
+      },
+      "apps/extension/tests/preview.test.ts": {
+        "masks short and long values identically": {
+          "reason": "extension"
+        },
+        "limits the sample and groups missing domains without reading values": {
+          "reason": "extension"
+        },
+        "has no sample when the export is empty": {
+          "reason": "extension"
+        }
+      },
+      "packages/core/tests-bun/firefoxSqlite.bun.test.ts": {
+        "firefox sqlite provider reads via bun:sqlite": {
+          "reason": "node-runtime"
+        },
+        "firefox sqlite provider reads schemas without isolation columns": {
+          "blood": [
+            "reads ordinary cookies when the isolation columns are absent"
+          ],
+          "reason": "node-runtime"
+        },
+        "firefox sqlite provider reads schema 16 expiry in milliseconds": {
+          "blood": [
+            "reads expiries in the unit of each schema version"
+          ],
+          "reason": "node-runtime"
+        }
+      },
+      "packages/core/tests/chrome.test.ts": {
+        "delegates to the platform provider": {
+          "blood": [
+            "decrypts a cookie with the keychain password",
+            "decrypts v10 and v11 cookies on linux"
+          ],
+          "reason": "windows"
+        }
+      },
+      "packages/core/tests/chromeSqliteCrypto.test.ts": {
+        "detects Chromium encrypted value prefixes": {
+          "blood": [
+            "detects Chromium encrypted value prefixes"
+          ]
+        },
+        "decrypts AES-128-CBC v10 and strips hash prefix when requested": {
+          "blood": [
+            "decrypts AES-128-CBC v10 and checks the host hash when the database has one"
+          ]
+        },
+        "derives AES-128-CBC keys with a custom salt": {
+          "blood": [
+            "derives AES-128-CBC keys with a custom salt"
+          ]
+        },
+        "tries multiple AES-128-CBC keys (strict UTF-8 decode)": {
+          "blood": [
+            "tries several keys, and the right one wins wherever it stands",
+            "broken ciphertext and text that is no UTF-8 are unreadable"
+          ]
+        },
+        "decrypts AES-256-GCM v10 and strips hash prefix when requested": {
+          "reason": "windows"
+        }
+      },
+      "packages/core/tests/chromeSqliteLinux.integration.test.ts": {
+        "decrypts v10 and v11 cookies from a real sqlite DB": {
+          "blood": [
+            "decrypts v10 and v11 cookies on linux"
+          ]
+        },
+        "decrypts a Chromium v11 cookie with the Chromium keyring identity": {
+          "blood": [
+            "on linux each browser's cookies are opened with that browser's keyring entry"
+          ]
+        },
+        "decrypts an unpinned explicit Brave v11 cookie with the Brave keyring identity": {
+          "blood": [
+            "on linux each browser's cookies are opened with that browser's keyring entry"
+          ]
+        }
+      },
+      "packages/core/tests/chromeSqliteLinux.test.ts": {
+        "does not resolve the macOS-only %s target on Linux": {
+          "blood": [
+            "a macOS-only browser is a warning on linux"
+          ]
+        },
+        "keeps unpinned default discovery scoped to Chrome": {
+          "blood": [
+            "every root of a browser is read for all profiles, and an unpinned read stays with Chrome"
+          ]
+        },
+        "discovers a Chrome Flatpak default profile when unpinned": {
+          "blood": [
+            "finds the profiles of snap and flatpak browsers on linux"
+          ]
+        },
+        "discovers every $browser root with ALL_PROFILES": {
+          "blood": [
+            "every root of a browser is read for all profiles, and an unpinned read stays with Chrome"
+          ]
+        },
+        "preserves Brave identity for an unpinned explicit cookie database": {
+          "blood": [
+            "on linux each browser's cookies are opened with that browser's keyring entry"
+          ]
+        },
+        "preserves Chromium identity for an unpinned explicit cookie database": {
+          "blood": [
+            "on linux each browser's cookies are opened with that browser's keyring entry"
+          ]
+        },
+        "lets a pinned Chromium identity override explicit-path inference": {
+          "blood": [
+            "a pinned browser overrides what the path suggests"
+          ]
+        },
+        "keeps unpinned ALL_PROFILES discovery scoped to Chrome": {
+          "blood": [
+            "every root of a browser is read for all profiles, and an unpinned read stays with Chrome"
+          ]
+        }
+      },
+      "packages/core/tests/chromeSqliteMac.integration.test.ts": {
+        "decrypts v10 cookies from a real sqlite DB": {
+          "blood": [
+            "decrypts a cookie with the keychain password",
+            "a database made by SQLite and sealed by OpenSSL is read with its log"
+          ]
+        },
+        "reads a real sqlite schema without partition-provenance columns": {
+          "blood": [
+            "reads a schema without partition columns, with text versions and text expiries"
+          ]
+        },
+        "decrypts a generic custom profile with its explicit $browser Keychain target": {
+          "blood": [
+            "a pinned browser's own password opens a profile kept anywhere"
+          ]
+        },
+        "decrypts v11 pepper-salted and v10 saltysalt-salted cookies from a real sqlite DB": {
+          "blood": [
+            "decrypts v11 pepper-salted and v10 saltysalt-salted cookies, and refuses a v11 value with the v10 salt"
+          ]
+        }
+      },
+      "packages/core/tests/chromeSqliteMac.keychain.test.ts": {
+        "binds every generic custom profile path to its explicit Chromium browser": {
+          "blood": [
+            "a pinned browser's own password opens a profile kept anywhere",
+            "names each macOS browser's own keychain entry"
+          ]
+        },
+        "passes timeoutMs through to the Keychain lookup": {
+          "blood": [
+            "passes the timeout to the keychain, and three seconds when there is none"
+          ]
+        },
+        "uses the default Keychain timeout when timeoutMs is omitted": {
+          "blood": [
+            "passes the timeout to the keychain, and three seconds when there is none"
+          ]
+        },
+        "uses the Brave keychain entry when the DB path points at Brave": {
+          "blood": [
+            "uses the Brave keychain entry when the path points at Brave, unless a browser is pinned"
+          ]
+        },
+        "binds the targeted Chromium root and Keychain for a custom path": {
+          "blood": [
+            "binds the targeted Chromium root and keychain",
+            "a pinned browser's own password opens a profile kept anywhere"
+          ]
+        },
+        "searches the Dia root and keychain when chromiumBrowser is dia": {
+          "blood": [
+            "binds the targeted Chromium root and keychain"
+          ]
+        },
+        "defaults to Chrome and Brave roots when chromiumBrowser is omitted": {
+          "blood": [
+            "searches Chrome and then Brave when no browser is pinned"
+          ]
+        },
+        "preserves permission warnings alongside readable Chromium results": {
+          "blood": [
+            "keeps permission warnings beside readable results"
+          ]
+        }
+      },
+      "packages/core/tests/chromeSqliteMac.test.ts": {
+        "reads + decrypts cookies via node:sqlite + macOS keychain stub": {
+          "blood": [
+            "decrypts a cookie with the keychain password"
+          ]
+        },
+        "uses plaintext value when present (no decryption)": {
+          "blood": [
+            "uses the plaintext value when present, without asking for a password"
+          ]
+        },
+        "normalizes SameSite strings from sqlite rows": {
+          "blood": [
+            "reads a schema without partition columns, with text versions and text expiries"
+          ]
+        },
+        "returns warnings when keychain lookup fails": {
+          "blood": [
+            "a missing keychain password is one warning, and plaintext cookies are still returned"
+          ]
+        },
+        "returns warnings when keychain password is empty": {
+          "blood": [
+            "an empty keychain password is a warning"
+          ]
+        },
+        "returns warnings when node:sqlite fails": {
+          "blood": [
+            "a missing or damaged database is a warning"
+          ]
+        },
+        "skips invalid encrypted_value payloads": {
+          "blood": [
+            "skips an encrypted_value of an unsupported type, but not the rows around it"
+          ]
+        },
+        "returns warnings when the Chrome cookie DB is missing": {
+          "blood": [
+            "a missing or damaged database is a warning"
+          ]
+        },
+        "filters expired cookies when includeExpired is false": {
+          "blood": [
+            "expired cookies are filtered unless asked for"
+          ]
+        },
+        "skips cookies that do not match the requested origins": {
+          "blood": [
+            "filters by name and by site"
+          ]
+        },
+        "filters by allowlist": {
+          "blood": [
+            "filters by name and by site"
+          ]
+        },
+        "reads via bun:sqlite when bun runtime detected": {
+          "reason": "node-runtime"
+        },
+        "returns warnings when bun:sqlite fails": {
+          "reason": "node-runtime"
+        }
+      },
+      "packages/core/tests/chromeSqliteShared.integration.test.ts": {
+        "reads large Chromium expiries without overflow and orders them numerically": {
+          "blood": [
+            "reads large expiries without overflow and orders them numerically"
+          ]
+        }
+      },
+      "packages/core/tests/chromeSqliteShared.test.ts": {
+        "preserves host scope and excludes partitioned cookies": {
+          "blood": [
+            "preserves host scope and excludes partitioned cookies"
+          ]
+        },
+        "reads ordinary cookies when partition-provenance columns are absent": {
+          "blood": [
+            "reads a schema without partition columns, with text versions and text expiries"
+          ]
+        },
+        "passes stripHashPrefix based on meta.version": {
+          "blood": [
+            "verifies host binding and scope across many origins, and counts each kind of loss",
+            "pre-24 databases keep long values whole"
+          ]
+        },
+        "supports BigInt sqlite rows without dropping cookies": {
+          "blood": [
+            "decrypts a cookie with the keychain password",
+            "reads large expiries without overflow and orders them numerically"
+          ]
+        },
+        "supports string sqlite rows without dropping cookies": {
+          "blood": [
+            "reads a schema without partition columns, with text versions and text expiries"
+          ]
+        },
+        "distinguishes v20 failures from other undecryptable values": {
+          "blood": [
+            "verifies host binding and scope across many origins, and counts each kind of loss"
+          ]
+        }
+      },
+      "packages/core/tests/chromeSqliteWindows.integration.test.ts": {
+        "decrypts v10 AES-GCM cookies using DPAPI-wrapped master key": {
+          "reason": "windows"
+        }
+      },
+      "packages/core/tests/chromiumHostBinding.integration.test.ts": {
+        "verifies the raw host hash with GCM=%s": {
+          "blood": [
+            "verifies the hash prefix against the raw host key",
+            "verifies host binding and scope across many origins, and counts each kind of loss"
+          ],
+          "reason": "windows"
+        },
+        "preserves pre-24 cookies with GCM=%s": {
+          "blood": [
+            "pre version 24 values are kept whole, short, long and unicode"
+          ],
+          "reason": "windows"
+        }
+      },
+      "packages/core/tests/chromiumPathPermissions.test.ts": {
+        "reports %s during all-profile discovery": {
+          "blood": [
+            "reports a refused folder during all-profile discovery"
+          ]
+        },
+        "does not turn unrelated filesystem failures into permission warnings": {
+          "blood": [
+            "does not turn unrelated filesystem failures into permission warnings"
+          ]
+        }
+      },
+      "packages/core/tests/chromiumPaths.test.ts": {
+        "handles generic path helpers": {
+          "blood": [
+            "handles generic path helpers"
+          ]
+        },
+        "resolves cookies DBs from explicit files, profile directories, and roots": {
+          "blood": [
+            "resolves cookies DBs from explicit files, profile directories, and roots"
+          ]
+        },
+        "keeps omitted Chromium profile on Default and uses sentinel for all profile DBs": {
+          "blood": [
+            "keeps an omitted profile on Default, selects by display name, and lists every profile"
+          ]
+        },
+        "uses the first root with Default when Chromium profile is omitted": {
+          "blood": [
+            "uses the first root with Default when the profile is omitted"
+          ]
+        },
+        "resolves linux Chromium DBs from XDG config roots and explicit paths": {
+          "blood": [
+            "resolves linux Chromium DBs from XDG config roots"
+          ]
+        },
+        "derives Linux profile names from explicit Network/Cookies DB paths": {
+          "blood": [
+            "names a profile after its directory, also for an explicit Network/Cookies path"
+          ]
+        },
+        "ignores a relative XDG_CONFIG_HOME for Edge on Linux": {
+          "blood": [
+            "ignores a relative XDG_CONFIG_HOME for Edge on Linux"
+          ]
+        },
+        "resolves Windows Chromium DBs and Local State fallbacks": {
+          "reason": "windows"
+        },
+        "derives Windows profile names from explicit Network/Cookies DB paths": {
+          "reason": "windows"
+        }
+      },
+      "packages/core/tests/cli.test.ts": {
+        "parses a bare domain and browser/header options": {
+          "blood": [
+            "reads a bare host, browsers, names and header options"
+          ]
+        },
+        "parses profile, origin, mode, and inline options": {
+          "blood": [
+            "reads profile, origin, mode and inline options"
+          ]
+        },
+        "parses backend-specific profile and inline variants": {
+          "blood": [
+            "reads the profile and inline options of each browser"
+          ]
+        },
+        "parses dia as a valid --chromium-browser": {
+          "blood": [
+            "every Chromium browser and Firefox build can be named"
+          ]
+        },
+        "rejects invalid browsers": {
+          "blood": [
+            "unknown names and numbers are refused with the flag and the value"
+          ]
+        },
+        "omits unspecified options and keeps the last explicit value": {
+          "blood": [
+            "options that are not given keep the library's defaults",
+            "a target is needed, and it is a URL or a domain, not both"
+          ],
+          "reason": "last-value"
+        },
+        "rejects missing and blank --%s values": {
+          "blood": [
+            "missing and blank values are refused before anything is read"
+          ]
+        },
+        "rejects an empty --%s list": {
+          "blood": [
+            "lists with an empty entry are refused"
+          ]
+        },
+        "rejects a blank target or a repeated blank filter": {
+          "blood": [
+            "missing and blank values are refused before anything is read",
+            "lists with an empty entry are refused"
+          ]
+        },
+        "prints the installed version without a target": {
+          "blood": [
+            "prints the version of the package without a target"
+          ]
+        },
+        "returns usage without a target or on request": {
+          "blood": [
+            "a target is needed, and it is a URL or a domain, not both",
+            "help goes to stdout, and a usage error to stderr with exit 2"
+          ]
+        },
+        "reports invalid arguments %j": {
+          "blood": [
+            "unknown names and numbers are refused with the flag and the value"
+          ]
+        },
+        "formats cookie header output": {
+          "blood": [
+            "prints a header value, sorted or in order, with or without repeated names"
+          ]
+        },
+        "runs with inline JSON and writes JSON output": {
+          "blood": [
+            "prints inline cookies as JSON"
+          ]
+        },
+        "routes usage and parse errors to the expected streams": {
+          "blood": [
+            "help goes to stdout, and a usage error to stderr with exit 2"
+          ]
+        }
+      },
+      "packages/core/tests/domainSubtree.integration.test.ts": {
+        "exports a synthetic %s subtree without widening stored scope": {
+          "blood": [
+            "a domain export returns the subtree without widening its scope"
+          ]
+        }
+      },
+      "packages/core/tests/domainSubtree.test.ts": {
+        "preserves original scopes and excludes parents, siblings and unscoped cookies": {
+          "blood": [
+            "an inline domain export leaves out parents, siblings and cookies without a site"
+          ]
+        },
+        "keeps URL selection unchanged": {
+          "blood": [
+            "an inline domain export leaves out parents, siblings and cookies without a site"
+          ]
+        },
+        "keeps name filtering": {
+          "blood": [
+            "an inline domain export leaves out parents, siblings and cookies without a site"
+          ]
+        },
+        "rejects an invalid selector %s before reading a browser": {
+          "blood": [
+            "an invalid domain is refused before a browser is read",
+            "what is no plain host name is refused as a domain"
+          ]
+        },
+        "rejects URL/origins composition %j": {
+          "blood": [
+            "a target is needed, and it is a URL or a domain, not both"
+          ],
+          "reason": "types"
+        },
+        "normalizes Unicode domain names": {
+          "blood": [
+            "an international domain matches its ASCII form"
+          ]
+        }
+      },
+      "packages/core/tests/edgeSqliteMac.test.ts": {
+        "discovers Default profile and decrypts cookies via Keychain password": {
+          "blood": [
+            "Edge finds its own profile and password, in either version"
+          ]
+        },
+        "decrypts v11 pepper-salted cookies from a custom Edge profile": {
+          "blood": [
+            "Edge finds its own profile and password, in either version"
+          ]
+        }
+      },
+      "packages/core/tests/firefoxSqlite.bunShim.test.ts": {
+        "uses bun:sqlite when bun runtime detected": {
+          "reason": "node-runtime"
+        }
+      },
+      "packages/core/tests/firefoxSqlite.integration.test.ts": {
+        "reads schema $schema expiry units": {
+          "blood": [
+            "reads expiries in the unit of each schema version"
+          ]
+        },
+        "preserves session cookies and enforces millisecond and year-9999 boundaries": {
+          "blood": [
+            "keeps session cookies and holds to the millisecond and to the year 9999"
+          ]
+        }
+      },
+      "packages/core/tests/firefoxSqlite.test.ts": {
+        "preserves host scope and excludes partitioned or container-scoped cookies": {
+          "blood": [
+            "keeps host scope and leaves out partitioned and container cookies"
+          ]
+        },
+        "reads ordinary cookies when isolation-provenance columns are absent": {
+          "blood": [
+            "reads ordinary cookies when the isolation columns are absent"
+          ]
+        },
+        "reads cookies via node:sqlite": {
+          "blood": [
+            "reads every field of a cookie"
+          ]
+        },
+        "drops impossible far-future Firefox expiry values": {
+          "blood": [
+            "drops an impossible far-future expiry but keeps the cookie"
+          ]
+        },
+        "accepts a direct cookies.sqlite path": {
+          "blood": [
+            "reads a database from a folder, a folder named cookies.sqlite, and the file itself"
+          ]
+        },
+        "resolves profile by name from default Profiles root": {
+          "blood": [
+            "finds a named profile below the default root"
+          ]
+        },
+        "auto-picks a default-release profile when no profile is specified": {
+          "blood": [
+            "picks the default-release profile when none is given, and every one when asked"
+          ]
+        },
+        "reads every Firefox profile when ALL_PROFILES is specified": {
+          "blood": [
+            "picks the default-release profile when none is given, and every one when asked"
+          ]
+        },
+        "handles unreadable profile roots gracefully": {
+          "blood": [
+            "an unreadable root or a missing profile is a warning"
+          ]
+        },
+        "filters by allowlist": {
+          "blood": [
+            "filters by name"
+          ]
+        },
+        "returns a warning when the database is missing": {
+          "blood": [
+            "an unreadable root or a missing profile is a warning"
+          ]
+        },
+        "returns a warning when node:sqlite fails": {
+          "blood": [
+            "a damaged or foreign database is a warning"
+          ]
+        },
+        "resolves a default profile from the $layout root": {
+          "blood": [
+            "finds the default profile in every linux root, native and container"
+          ]
+        },
+        "skips non-profile directories before selecting a Snap default": {
+          "blood": [
+            "skips folders that are no profile before choosing a snap default"
+          ]
+        },
+        "reads profiles across every native and container root with ALL_PROFILES": {
+          "blood": [
+            "reads all profiles across every linux root, but only the first root by default"
+          ]
+        },
+        "resolves profiles at $XDG_CONFIG_HOME/mozilla/firefox when set": {
+          "blood": [
+            "finds the default profile in every linux root, native and container"
+          ]
+        },
+        "resolves profiles at ~/.config/mozilla/firefox when XDG_CONFIG_HOME is unset": {
+          "blood": [
+            "uses ~/.config when XDG_CONFIG_HOME is unset, empty or relative"
+          ]
+        },
+        "treats an empty XDG_CONFIG_HOME as unset": {
+          "blood": [
+            "uses ~/.config when XDG_CONFIG_HOME is unset, empty or relative"
+          ]
+        },
+        "ignores a relative XDG_CONFIG_HOME per the XDG spec": {
+          "blood": [
+            "uses ~/.config when XDG_CONFIG_HOME is unset, empty or relative"
+          ]
+        },
+        "falls back to the legacy ~/.mozilla/firefox path when no XDG profile exists": {
+          "blood": [
+            "finds the default profile in every linux root, native and container"
+          ]
+        },
+        "uses only the first default profile root unless ALL_PROFILES is requested": {
+          "blood": [
+            "reads all profiles across every linux root, but only the first root by default"
+          ]
+        },
+        "resolves a named profile at the XDG root": {
+          "blood": [
+            "finds the default profile in every linux root, native and container"
+          ]
+        },
+        "resolves a named profile at the legacy root when only legacy is populated": {
+          "blood": [
+            "finds the default profile in every linux root, native and container"
+          ]
+        },
+        "returns no cookies when neither root has a Firefox profile": {
+          "blood": [
+            "an unreadable root or a missing profile is a warning"
+          ]
+        }
+      },
+      "packages/core/tests/firefoxSqlitePaths.integration.test.ts": {
+        "reads a database from %s": {
+          "blood": [
+            "reads a database from a folder, a folder named cookies.sqlite, and the file itself"
+          ]
+        },
+        "returns identical cookies from cookies.sqlite and backup.sqlite": {
+          "blood": [
+            "returns identical cookies from cookies.sqlite and a renamed copy"
+          ]
+        },
+        "keeps cookies from suffix-named databases in different directories": {
+          "blood": [
+            "keeps cookies of equally named databases in different folders"
+          ]
+        },
+        "resolves parent traversal after following a symlink": {
+          "blood": [
+            "follows a link before going up to its parent folder"
+          ]
+        }
+      },
+      "packages/core/tests/helperTimeouts.test.ts": {
+        "passes getCookies timeouts to Linux %s helpers": {
+          "blood": [
+            "passes timeouts to every Linux helper"
+          ]
+        },
+        "passes timeouts through the Linux %s wrapper": {
+          "blood": [
+            "passes timeouts to every Linux helper"
+          ]
+        },
+        "passes getCookies timeouts to Windows %s helpers": {
+          "reason": "windows"
+        }
+      },
+      "packages/core/tests/inline.test.ts": {
+        "accepts { cookies } JSON and filters by host": {
+          "blood": [
+            "reads a JSON array and a wrapped object",
+            "filters by host and by name"
+          ]
+        },
+        "does not send host-only cookies to subdomains": {
+          "blood": [
+            "does not send host-only cookies to subdomains"
+          ]
+        },
+        "rejects inline cookies carrying partition or container provenance": {
+          "blood": [
+            "excludes every isolation marker that is set, and accepts the empty ones"
+          ]
+        },
+        "rejects every supported non-empty isolation marker and accepts empty markers": {
+          "blood": [
+            "excludes every isolation marker that is set, and accepts the empty ones"
+          ]
+        },
+        "accepts base64 payloads": {
+          "blood": [
+            "reads base64 payloads and files, and names in files are filtered"
+          ]
+        },
+        "accepts file payloads and allowlists names": {
+          "blood": [
+            "reads base64 payloads and files, and names in files are filtered"
+          ]
+        },
+        "can infer domain from cookie.url": {
+          "blood": [
+            "infers the domain from the cookie's URL"
+          ]
+        }
+      },
+      "packages/core/tests/largeOrigins.integration.test.ts": {
+        "reads large origin lists with %s without broadening cookie scope": {
+          "blood": [
+            "large origin lists do not broaden the cookie scope"
+          ]
+        }
+      },
+      "packages/core/tests/linuxKeyring.test.ts": {
+        "selects KWallet for a KDE desktop": {
+          "blood": [
+            "selects KWallet for a KDE desktop"
+          ]
+        },
+        "selects GNOME when the desktop is not KDE": {
+          "blood": [
+            "selects GNOME when the desktop is not KDE"
+          ]
+        },
+        "honors an explicit keyring backend": {
+          "blood": [
+            "honors an explicit keyring backend"
+          ]
+        },
+        "returns password from service/account lookup when available (Chrome)": {
+          "reason": "application-first"
+        },
+        "falls back to application lookup when service/account returns empty (Chrome)": {
+          "blood": [
+            "falls back to exact secret-tool service and account arguments when application returns empty"
+          ],
+          "reason": "application-first"
+        },
+        "falls back to application lookup when service/account returns empty (Edge)": {
+          "blood": [
+            "falls back to exact secret-tool service and account arguments when application returns empty"
+          ],
+          "reason": "application-first"
+        },
+        "falls back to application lookup when service/account returns empty (Brave)": {
+          "blood": [
+            "falls back to exact secret-tool service and account arguments when application returns empty"
+          ],
+          "reason": "application-first"
+        },
+        "returns warning when both lookups fail": {
+          "blood": [
+            "returns a warning when both lookups come back empty or fail"
+          ]
+        },
+        "uses env override when set": {
+          "blood": [
+            "uses each browser's environment override without asking the keyring"
+          ]
+        },
+        "uses Brave env override when set": {
+          "blood": [
+            "uses each browser's environment override without asking the keyring"
+          ]
+        },
+        "uses Chromium env override when set": {
+          "blood": [
+            "uses each browser's environment override without asking the keyring"
+          ]
+        },
+        "uses exact secret-tool service/account arguments for $app": {
+          "blood": [
+            "falls back to exact secret-tool service and account arguments when application returns empty"
+          ]
+        },
+        "uses exact secret-tool application arguments for $app": {
+          "blood": [
+            "uses exact secret-tool application arguments for each browser"
+          ]
+        },
+        "uses exact KWallet service and folder arguments for $app": {
+          "blood": [
+            "uses exact KWallet service and folder arguments for each browser"
+          ]
+        },
+        "returns empty password for basic backend": {
+          "blood": [
+            "returns an empty password for the basic backend"
+          ]
+        }
+      },
+      "packages/core/tests/nodeSqlite.test.ts": {
+        "returns false for malformed node versions": {
+          "reason": "node-runtime"
+        },
+        "restores the original warning handler after overlapping imports": {
+          "reason": "node-runtime"
+        },
+        "keeps an application handler installed while sqlite loads": {
+          "reason": "node-runtime"
+        },
+        "restores the handler on import failure and allows a retry": {
+          "reason": "node-runtime"
+        },
+        "caches imports and suppresses only sqlite experimental warnings": {
+          "reason": "node-runtime"
+        }
+      },
+      "packages/core/tests/proveLinuxBrowser.test.ts": {
+        "reports KWallet after completing a KDE proof without secret-tool": {
+          "reason": "proof-script"
+        }
+      },
+      "packages/core/tests/public.test.ts": {
+        "returns inline cookies first (and filters by name)": {
+          "blood": [
+            "inline cookies come first, filtered by name, and no browser is read"
+          ]
+        },
+        "tries inline sources in order until one yields cookies": {
+          "blood": [
+            "inline sources are tried in order until one yields cookies"
+          ]
+        },
+        "preserves inline scope and excludes isolation through the public API": {
+          "blood": [
+            "inline scope is preserved and isolation excluded through the public API"
+          ]
+        },
+        "does not fall back to browser stores after rejecting inline isolation %j": {
+          "blood": [
+            "no browser is read after isolated inline cookies were excluded, but another inline source is"
+          ]
+        },
+        "fails closed when the target URL has no filterable origin": {
+          "blood": [
+            "a URL without an origin gives nothing, whatever the sources hold"
+          ]
+        },
+        "respects SWEET_COOKIE_BROWSERS env when browsers are not provided": {
+          "blood": [
+            "SWEET_COOKIE_BROWSERS chooses the browsers when none are given"
+          ]
+        },
+        "ignores unknown tokens in SWEET_COOKIE_BROWSERS and invalid SWEET_COOKIE_MODE": {
+          "blood": [
+            "SWEET_COOKIE_BROWSERS chooses the browsers when none are given"
+          ]
+        },
+        "supports edge backend and uses SWEET_COOKIE_EDGE_PROFILE": {
+          "blood": [
+            "Edge takes its profile from its own variable, and falls back to Chrome's"
+          ]
+        },
+        "supports SWEET_COOKIE_SOURCES and falls back to SWEET_COOKIE_CHROME_PROFILE for edge": {
+          "blood": [
+            "Edge takes its profile from its own variable, and falls back to Chrome's"
+          ]
+        },
+        "passes chromiumBrowser through to the chrome provider": {
+          "blood": [
+            "binds the targeted Chromium root and keychain"
+          ]
+        },
+        "reads every selected Chrome profile as one backend result": {
+          "blood": [
+            "every selected Chrome profile is read, and equal names from different profiles are kept"
+          ]
+        },
+        "keeps same-name cookies from different selected profiles": {
+          "blood": [
+            "every selected Chrome profile is read, and equal names from different profiles are kept"
+          ]
+        },
+        "keeps same-name cookies from different Chromium roots for one selected profile": {
+          "reason": "first-root"
+        },
+        "keeps host-only and domain cookies with the same name, domain, and path": {
+          "blood": [
+            "verifies host binding and scope across many origins, and counts each kind of loss"
+          ]
+        },
+        "uses ALL_PROFILES as the explicit all-profile selector": {
+          "blood": [
+            "a profile named All is a profile, not every profile"
+          ]
+        },
+        "keeps all-profile cookies from different Chromium roots with the same profile name": {
+          "blood": [
+            "every root of a browser is read for all profiles, and an unpinned read stays with Chrome"
+          ]
+        },
+        "passes Safari-specific options through to the safari provider": {
+          "blood": [
+            "decodes Cookies.binarycookies",
+            "reads the profile and inline options of each browser"
+          ]
+        },
+        "merges browser sources and dedupes by name+domain+path": {
+          "blood": [
+            "merging keeps the first browser's copy of a cookie"
+          ]
+        },
+        "preserves multi-profile cookies without re-adding lower-priority browser duplicates": {
+          "blood": [
+            "cookies of several profiles survive, and a later browser does not add their duplicates"
+          ]
+        },
+        "mode=first returns the first non-empty browser result": {
+          "blood": [
+            "the first mode returns the first browser that has cookies, with the warnings so far"
+          ]
+        },
+        "toCookieHeader() sorts and can dedupe by name": {
+          "blood": [
+            "a header sorts by name and can drop repeated names"
+          ]
+        },
+        "toCookieHeader() can preserve order": {
+          "blood": [
+            "a header sorts by name and can drop repeated names"
+          ]
+        }
+      },
+      "packages/core/tests/safariBinaryCookies.test.ts": {
+        "decodes Cookies.binarycookies": {
+          "blood": [
+            "decodes Cookies.binarycookies"
+          ]
+        },
+        "preserves Safari domain-cookie scope": {
+          "blood": [
+            "keeps the scope a site was stored with"
+          ]
+        },
+        "does not send Safari host-only cookies to subdomains": {
+          "blood": [
+            "keeps the scope a site was stored with"
+          ]
+        },
+        "filters expired cookies when includeExpired=false": {
+          "blood": [
+            "filters expired cookies and other names"
+          ]
+        },
+        "filters by allowlist": {
+          "blood": [
+            "filters expired cookies and other names"
+          ]
+        },
+        "skips cookies without a domain": {
+          "blood": [
+            "damaged records are skipped and counted, and the ones around them kept"
+          ]
+        },
+        "reports warnings for unreadable files": {
+          "blood": [
+            "a missing file is a warning, and a refused one says how to allow it"
+          ]
+        },
+        "returns empty for invalid file header": {
+          "blood": [
+            "a file cut short anywhere, or of another kind, is refused as a whole"
+          ]
+        },
+        "returns empty for invalid page header": {
+          "blood": [
+            "a page with an unknown header is skipped and counted, and an empty page is fine"
+          ]
+        },
+        "handles cookie records that are too small": {
+          "blood": [
+            "damaged records are skipped and counted, and the ones around them kept"
+          ]
+        },
+        "handles pages with cookieCount=0": {
+          "blood": [
+            "a page with an unknown header is skipped and counted, and an empty page is fine"
+          ]
+        },
+        "handles cookie records with invalid size": {
+          "blood": [
+            "damaged records are skipped and counted, and the ones around them kept"
+          ]
+        },
+        "domain subtree selects stored Safari scope %s": {
+          "blood": [
+            "a domain subtree selects the stored Safari scope"
+          ]
+        }
+      },
+      "packages/core/tests/safeStorage.integration.test.ts": {
+        "decrypts synthetic databases through the public resolver without OS lookups": {
+          "blood": [
+            "a caller's Safe Storage layer reads chrome, brave and edge without OS lookups"
+          ]
+        }
+      },
+      "packages/core/tests/safeStorage.test.ts": {
+        "lets the caller retain a password and performs no hidden cross-call caching": {
+          "blood": [
+            "a caller's layer can remember passwords, and nothing else does"
+          ]
+        },
+        "memoizes an explicit lookup and undefined fallback only within one invocation": {
+          "reason": "explicit-memo"
+        },
+        "redacts callback exceptions and fails without default lookup": {
+          "blood": [
+            "a refusing Safe Storage layer fails the read and names only the browser"
+          ]
+        },
+        "identifies each macOS service and falls back to the next one": {
+          "blood": [
+            "identifies each macOS service and falls back to the next one"
+          ]
+        },
+        "runs before Linux environment overrides while lookup preserves their precedence": {
+          "blood": [
+            "a caller's layer comes before the environment, which the system layer still honors"
+          ]
+        },
+        "permits an explicit empty Linux password and preserves default warnings": {
+          "blood": [
+            "permits an explicit empty Linux password, and warns about a missing one"
+          ]
+        }
+      },
+      "packages/core/tests/util.test.ts": {
+        "normalizeOrigins() dedupes and drops invalid extras": {
+          "blood": [
+            "origins drop the path, duplicates and invalid extras"
+          ]
+        },
+        "normalizeOrigins() returns [] for invalid base url": {
+          "blood": [
+            "an invalid first URL leaves the others"
+          ]
+        },
+        "normalizeOrigins() drops opaque origins (file://, about:blank)": {
+          "blood": [
+            "opaque origins are dropped"
+          ]
+        },
+        "normalizeExpiration() handles seconds/ms/chromium microseconds": {
+          "blood": [
+            "zero and negative expiries are session cookies",
+            "an expiry in seconds is kept",
+            "an expiry in milliseconds becomes seconds",
+            "an expiry in microseconds since 1601 becomes unix seconds"
+          ],
+          "reason": "no-fractions"
+        },
+        "hostMatchesCookieDomain() matches subdomains": {
+          "blood": [
+            "a domain cookie is sent to the domain and its subdomains, in any case and with or without a dot"
+          ]
+        },
+        "hostMatchesCookieDomain() requires exact matches for host-only cookies": {
+          "blood": [
+            "a host-only cookie is sent to its host alone"
+          ]
+        },
+        "obeys the host-only and domain-cookie matching laws across hostname depths": {
+          "blood": [
+            "the host-only and domain rules hold across host name depths"
+          ]
+        },
+        "tryDecodeBase64Json() decodes base64 strings": {
+          "blood": [
+            "decodes standard and URL-safe base64, padded or not"
+          ]
+        },
+        "tryDecodeBase64Json() decodes base64url strings": {
+          "blood": [
+            "decodes standard and URL-safe base64, padded or not"
+          ]
+        },
+        "tryDecodeBase64Json() returns null for non-json or empty input": {
+          "blood": [
+            "what is no base64, or holds no JSON, is refused"
+          ]
+        },
+        "readTextFileIfExists() reads files only": {
+          "blood": [
+            "reads base64 payloads and files, and names in files are filtered",
+            "an inline file that cannot be read is a warning that does not repeat what was given"
+          ]
+        },
+        "execCapture() captures stdout/stderr and supports timeouts": {
+          "blood": [
+            "a keychain failure is described by its message, its exit status or its timeout"
+          ],
+          "reason": "real-process"
+        },
+        "returns the child exit code and its diagnostic on failure": {
+          "blood": [
+            "a keychain failure is described by its message, its exit status or its timeout"
+          ],
+          "reason": "real-process"
+        },
+        "supportsReadBigInts() matches the DatabaseSync constructor option versions": {
+          "reason": "node-runtime"
+        }
+      },
+      "packages/core/tests/windowsMasterKey.test.ts": {
+        "returns an error when Local State is missing": {
+          "reason": "windows"
+        },
+        "returns parse errors for malformed Local State JSON": {
+          "reason": "windows"
+        },
+        "returns an error when encrypted_key is missing": {
+          "reason": "windows"
+        },
+        "returns an error when encrypted_key is missing the DPAPI prefix": {
+          "reason": "windows"
+        },
+        "surfaces DPAPI failures": {
+          "reason": "windows"
+        },
+        "returns the unprotected key on success": {
+          "reason": "windows"
+        }
+      }
+    },
+    "SweetCookieKit": {
+      "Examples/CookieCLI/Tests/SweetCookieCLITests/OptionsTests.swift": {
+        "reject missing values in every mode": {
+          "blood": [
+            "missing and blank values are refused before anything is read"
+          ]
+        },
+        "reject empty list entries and empty normalized domains": {
+          "blood": [
+            "lists with an empty entry are refused",
+            "prints the subtree of a domain"
+          ]
+        },
+        "omitted and valid filters still work": {
+          "blood": [
+            "options that are not given keep the library's defaults",
+            "lists may have spaces around their entries"
+          ]
+        }
+      },
+      "Tests/SweetCookieKitTests/BrowserCatalogTests.swift": {
+        "additional Chromium browsers expose metadata and synthetic profile stores": {
+          "blood": [
+            "browsers keep their profiles where their vendors put them",
+            "browsers are asked for their own keychain entries, in order",
+            "the browsers added since the last sync find six profiles and decrypt them"
+          ]
+        },
+        "metadata covers all browsers": {
+          "blood": [
+            "every browser has a distinct id, a label, a root and a keychain entry"
+          ]
+        },
+        "default import order contains browsers but not opt-in desktop applications": {
+          "blood": [
+            "Claude's desktop app keeps one store in its root, with its own password, and is never read unasked"
+          ],
+          "reason": "swift-api"
+        },
+        "chromium profile relative path present for chromium": {
+          "blood": [
+            "every browser has a distinct id, a label, a root and a keychain entry"
+          ]
+        },
+        "gecko profiles folder present for gecko": {
+          "blood": [
+            "each Firefox channel gets its own profiles, and unclaimed ones are the release's",
+            "Zen has its own profile folder, on macOS only"
+          ]
+        },
+        "gecko profiles folder expected names": {
+          "blood": [
+            "each Firefox channel gets its own profiles, and unclaimed ones are the release's",
+            "Zen has its own profile folder, on macOS only"
+          ]
+        },
+        "firefox channels select profiles by remoting name": {
+          "blood": [
+            "each Firefox channel gets its own profiles, and unclaimed ones are the release's"
+          ]
+        },
+        "safe storage labels include known services": {
+          "blood": [
+            "browsers are asked for their own keychain entries, in order"
+          ]
+        },
+        "ego lite metadata points at Chromium profile and safe storage": {
+          "blood": [
+            "browsers keep their profiles where their vendors put them",
+            "browsers are asked for their own keychain entries, in order",
+            "the browsers added since the last sync find six profiles and decrypt them"
+          ]
+        },
+        "app bundle name overrides for known browsers": {
+          "reason": "swift-api"
+        },
+        "browser metadata helpers expose profile roots": {
+          "blood": [
+            "browsers keep their profiles where their vendors put them",
+            "each Firefox channel gets its own profiles, and unclaimed ones are the release's"
+          ]
+        },
+        "browser metadata helpers expose safe storage labels": {
+          "blood": [
+            "browsers are asked for their own keychain entries, in order"
+          ]
+        },
+        "chrome dev joins the chrome channel group after the principal browsers": {
+          "blood": [
+            "browsers keep their profiles where their vendors put them",
+            "browsers are asked for their own keychain entries, in order"
+          ],
+          "reason": "swift-api"
+        },
+        "chrome dev discovers synthetic chromium profile stores": {
+          "blood": [
+            "the browsers added since the last sync find six profiles and decrypt them"
+          ]
+        },
+        "explicit browser selection by rawValue is retained after chrome dev upgrade": {
+          "blood": [
+            "every browser has a distinct id, a label, a root and a keychain entry"
+          ],
+          "reason": "swift-api"
+        }
+      },
+      "Tests/SweetCookieKitTests/BrowserCookieClientTests.swift": {
+        "make HTTP cookies preserves scope and policy": {
+          "reason": "swift-api"
+        },
+        "chromium parent and host cookie records remain distinguishable": {
+          "blood": [
+            "preserves host scope and excludes partitioned cookies"
+          ]
+        },
+        "gecko records preserve stored cookie scope": {
+          "blood": [
+            "keeps host scope and leaves out partitioned and container cookies",
+            "every build keeps the stored cookie scope"
+          ]
+        },
+        "safari records preserve stored cookie scope": {
+          "blood": [
+            "keeps the scope a site was stored with"
+          ]
+        },
+        "public record initializer accepts normalized domain with explicit scope": {
+          "reason": "swift-api"
+        },
+        "legacy record initializer infers scope from an unnormalized domain": {
+          "reason": "swift-api"
+        },
+        "browser cookie import order labels": {
+          "reason": "swift-api"
+        },
+        "browser cookie query defaults": {
+          "reason": "swift-api"
+        },
+        "firefox channel stores are classified without duplicates": {
+          "blood": [
+            "each Firefox channel gets its own profiles, and unclaimed ones are the release's"
+          ]
+        },
+        "gecko import reads idle WAL profiles without sidecars": {
+          "blood": [
+            "a database made by SQLite is read with its log and left as it was"
+          ]
+        },
+        "gecko import preserves uncheckpointed WAL cookies and source files": {
+          "blood": [
+            "rows still in SQLite's write-ahead log are read, and nothing is left behind",
+            "a database made by SQLite is read with its log and left as it was"
+          ]
+        },
+        "safari stores falls back when no cookie files exist": {
+          "blood": [
+            "the default is the older store when both exist",
+            "a missing file is a warning, and a refused one says how to allow it"
+          ]
+        },
+        "safari stores discovers website data store cookie files": {
+          "blood": [
+            "finds the stores of every Safari profile, and says which one a cookie is from"
+          ]
+        },
+        "safari records reads selected website data store": {
+          "blood": [
+            "finds the stores of every Safari profile, and says which one a cookie is from"
+          ]
+        },
+        "safari rejects truncated cookie files": {
+          "blood": [
+            "a file cut short anywhere, or of another kind, is refused as a whole"
+          ]
+        }
+      },
+      "Tests/SweetCookieKitTests/BrowserCookieDomainMatcherTests.swift": {
+        "normalizeDomain_stripsDotAndWhitespace": {
+          "blood": [
+            "a domain is lowered, trimmed, freed of outer dots and made ASCII"
+          ]
+        },
+        "matches_contains": {
+          "reason": "domain-modes"
+        },
+        "matches_suffix": {
+          "blood": [
+            "a subtree holds the domain and what is below it, and no parent, sibling or look-alike"
+          ]
+        },
+        "matches_exact_normalizesLeadingDot": {
+          "reason": "domain-modes"
+        },
+        "filterExpired_excludesExpiredUnlessRequested": {
+          "blood": [
+            "expired cookies are filtered unless asked for"
+          ]
+        },
+        "sqlCondition_escapesQuotes": {
+          "blood": [
+            "SQL wildcards and quotes in a stored host are matched literally"
+          ]
+        },
+        "sqlCondition_exactMatchesBothWithAndWithoutDot": {
+          "reason": "domain-modes"
+        },
+        "chromeExpiryDate_roundTrips": {
+          "blood": [
+            "an expiry in microseconds since 1601 becomes unix seconds"
+          ]
+        },
+        "browserCookieError_mappers": {
+          "reason": "swift-api"
+        }
+      },
+      "Tests/SweetCookieKitTests/ChromeCookieImporterTests.swift": {
+        "chromium import reads WAL snapshots without changing source files": {
+          "blood": [
+            "rows still in SQLite's write-ahead log are read, and nothing is left behind",
+            "an idle database in WAL mode, without a log, is read and left as it was",
+            "a database made by SQLite and sealed by OpenSSL is read with its log"
+          ]
+        },
+        "only unpartitioned cookies keep the effective SameSite policy": {
+          "blood": [
+            "unrelated, unnamed, expired and partitioned cookies request no password",
+            "preserves host scope and excludes partitioned cookies"
+          ],
+          "reason": "unset-policy"
+        },
+        "unrelated hosts do not request safe storage key": {
+          "blood": [
+            "unrelated, unnamed, expired and partitioned cookies request no password"
+          ]
+        },
+        "matching encrypted cookies request safe storage key once": {
+          "blood": [
+            "matching encrypted cookies request the password once per browser, in every match mode"
+          ]
+        },
+        "matching plaintext cookies do not request safe storage key": {
+          "blood": [
+            "uses the plaintext value when present, without asking for a password"
+          ]
+        },
+        "Claude desktop root cookie store uses its own safe storage key": {
+          "blood": [
+            "Claude's desktop app keeps one store in its root, with its own password, and is never read unasked"
+          ]
+        },
+        "additional Chromium clients discover profiles and decrypt cookies": {
+          "blood": [
+            "the browsers added since the last sync find six profiles and decrypt them"
+          ]
+        },
+        "noninteractive safe storage query explicitly fails authentication UI": {
+          "reason": "keychain-ui"
+        },
+        "version 24 values validate and strip the domain hash": {
+          "blood": [
+            "version 24 values lose exactly the hash, whatever their length or script"
+          ]
+        },
+        "version 24 values reject a mismatched domain hash": {
+          "blood": [
+            "verifies the hash prefix against the raw host key"
+          ]
+        },
+        "pre version 24 values longer than 32 bytes are not truncated": {
+          "blood": [
+            "pre version 24 values are kept whole, short, long and unicode"
+          ]
+        },
+        "pre version 24 short values still decrypt": {
+          "blood": [
+            "pre version 24 values are kept whole, short, long and unicode"
+          ]
+        },
+        "pre version 24 unicode values still decrypt": {
+          "blood": [
+            "pre version 24 values are kept whole, short, long and unicode"
+          ]
+        },
+        "version 24 unicode values still decrypt": {
+          "blood": [
+            "version 24 values lose exactly the hash, whatever their length or script"
+          ]
+        },
+        "version 24 domain hash is stripped without truncating a long value": {
+          "blood": [
+            "version 24 values lose exactly the hash, whatever their length or script"
+          ]
+        },
+        "chrome safe storage key caches noninteractive reads per browser": {
+          "blood": [
+            "matching encrypted cookies request the password once per browser, in every match mode"
+          ],
+          "reason": "keychain-ui"
+        },
+        "chrome safe storage key never upgrades a no interaction scope to interactive": {
+          "reason": "keychain-ui"
+        },
+        "chrome safe storage key finds a later noninteractive alias": {
+          "blood": [
+            "the browser is looked up by a later keychain entry when the first has none"
+          ],
+          "reason": "keychain-ui"
+        },
+        "no interaction scope accepts a later alias readable without UI": {
+          "reason": "keychain-ui"
+        },
+        "silently readable safe storage does not invoke the prompt handler": {
+          "reason": "keychain-ui"
+        },
+        "chrome safe storage key preserves interactive recovery by default": {
+          "reason": "keychain-ui"
+        },
+        "chrome safe storage key stops after one cancelled interactive lookup": {
+          "reason": "keychain-ui"
+        },
+        "chrome safe storage key stops after one failed interactive lookup": {
+          "reason": "keychain-ui"
+        }
+      },
+      "Tests/SweetCookieKitTests/ChromiumProfileLocatorTests.swift": {
+        "chromiumProfilePaths": {
+          "blood": [
+            "browsers keep their profiles where their vendors put them"
+          ]
+        },
+        "nonChromiumBrowsersHaveNoChromiumPath": {
+          "reason": "types"
+        },
+        "roots_dedupesHomesAndBuildsExpectedPaths": {
+          "blood": [
+            "browsers keep their profiles where their vendors put them"
+          ],
+          "reason": "types"
+        }
+      },
+      "Tests/SweetCookieKitTests/CookieDomainQueryTests.swift": {
+        "reject blank filters before looking for a store": {
+          "blood": [
+            "an invalid domain is refused before a browser is read",
+            "what is no plain host name is refused as a domain"
+          ]
+        },
+        "SQL cookie queries normalize patterns and match metacharacters literally": {
+          "blood": [
+            "SQL wildcards and quotes in a stored host are matched literally",
+            "a domain is lowered, trimmed, freed of outer dots and made ASCII"
+          ]
+        }
+      },
+      "Tests/SweetCookieKitTests/GeckoSessionCookieTests.swift": {
+        "imports compressed recovery session cookies alongside SQLite": {
+          "blood": [
+            "reads compressed recovery session cookies beside the database, for every build"
+          ]
+        },
+        "SQLite wins duplicates while scope and path remain distinct": {
+          "blood": [
+            "the database wins duplicates while scope and path stay distinct"
+          ]
+        },
+        "expired or unsupported SQLite cookie is not resurrected by recovery": {
+          "blood": [
+            "recovery does not bring back an expired database cookie, or replace one with an unknown SameSite"
+          ],
+          "reason": "keeps-unknown-policy"
+        },
+        "explicit recovery expiry participates in expiry filtering": {
+          "blood": [
+            "a recorded recovery expiry takes part in filtering but the cookie stays a session cookie"
+          ]
+        },
+        "omitted default name and path match Firefox restore semantics": {
+          "blood": [
+            "an entry without a path gets the root, and one without a name is left out"
+          ],
+          "reason": "nameless"
+        },
+        "isolated and partitioned recovery cookies are not flattened into ordinary cookies": {
+          "blood": [
+            "isolated and partitioned recovery cookies are not passed off as ordinary ones"
+          ]
+        },
+        "recovery uses requested domain matching": {
+          "blood": [
+            "recovery uses the requested scope"
+          ]
+        },
+        "backup is used only when primary is absent": {
+          "blood": [
+            "the backup is used only when the current file is absent"
+          ]
+        },
+        "clean shutdown snapshot takes precedence over stale recovery backup": {
+          "blood": [
+            "the file of a clean shutdown comes before an old backup"
+          ]
+        },
+        "isolated SQLite identity does not suppress ordinary recovery cookie": {
+          "blood": [
+            "an isolated database cookie does not hide an ordinary recovery cookie"
+          ]
+        },
+        "malformed entries do not hide valid cookies": {
+          "blood": [
+            "malformed entries do not hide valid cookies"
+          ]
+        },
+        "truncated malformed and oversized recovery files preserve SQLite imports": {
+          "blood": [
+            "malformed and oversized session files leave the database's cookies and say why",
+            "a session file cut short anywhere, or with a wrong length or magic, is refused"
+          ]
+        },
+        "accepts independently encoded literal LZ4 block": {
+          "blood": [
+            "accepts an independently encoded literal LZ4 block"
+          ]
+        }
+      },
+      "Tests/SweetCookieKitTests/TemporaryDirectoryTests.swift": {
+        "removesPrivateFilesEvenWhenCopyFails": {
+          "blood": [
+            "a failed copy is reported and removes the temporary folder"
+          ]
+        }
+      },
+      "Tests/SweetCookieKitTests/ChromiumLevelDBCurrentRecordTests.swift": {
+        "plain value": {
+          "reason": "local-storage"
+        },
+        "sequence beats file modification time": {
+          "reason": "local-storage"
+        },
+        "sign out deletes value": {
+          "reason": "local-storage"
+        },
+        "sign in after deletion restores value": {
+          "reason": "local-storage"
+        },
+        "each write batch operation advances sequence": {
+          "reason": "local-storage"
+        },
+        "batch sequence beats physical record order": {
+          "reason": "local-storage"
+        },
+        "table internal keys resolve values and tombstones": {
+          "reason": "local-storage"
+        },
+        "compacted table and stale orphan lose to newer log": {
+          "reason": "local-storage"
+        },
+        "newer table sequence beats an older log value or deletion": {
+          "reason": "local-storage"
+        },
+        "current manifest excludes deleted and orphan tables and obsolete logs": {
+          "reason": "local-storage"
+        },
+        "manifest includes previous current and newer recovery logs": {
+          "reason": "local-storage"
+        },
+        "fragmented manifest replays later edits and rejects a truncated tail": {
+          "reason": "local-storage"
+        },
+        "deleted current value is absent from every reader": {
+          "reason": "local-storage"
+        },
+        "malformed manifest metadata does not scan orphan files": {
+          "reason": "local-storage"
+        },
+        "truncated tables and logs retain a complete older record without crashing": {
+          "reason": "local-storage"
+        },
+        "malformed batches cannot replace a valid value": {
+          "reason": "local-storage"
+        }
+      },
+      "Tests/SweetCookieKitTests/ChromiumLevelDBTableTests.swift": {
+        "reads compressed and raw tables": {
+          "reason": "local-storage"
+        },
+        "ignores out of range block handles": {
+          "reason": "local-storage"
+        }
+      },
+      "Tests/SweetCookieKitTests/ChromiumLocalStorageCacheTests.swift": {
+        "warm derived queries preserve results diagnostics and perform no decoding": {
+          "reason": "local-storage"
+        },
+        "token lengths have separate derived results": {
+          "reason": "local-storage"
+        },
+        "raw memo invalidation drops every derived result": {
+          "reason": "local-storage"
+        },
+        "origin variants preserve the exact Unicode spelling": {
+          "reason": "local-storage"
+        },
+        "parameter variants are bounded and retain recently used results": {
+          "reason": "local-storage"
+        },
+        "public readers share raw entries and replay diagnostics": {
+          "reason": "local-storage"
+        },
+        "append and same size replacement invalidate": {
+          "reason": "local-storage"
+        },
+        "adding changing and removing files invalidate": {
+          "reason": "local-storage"
+        },
+        "unreadable files never memoize and recovery works": {
+          "reason": "local-storage"
+        },
+        "read errors and concurrent file changes never memoize": {
+          "reason": "local-storage"
+        },
+        "malformed logs never memoize": {
+          "reason": "local-storage"
+        },
+        "tables memoize only after complete decoding": {
+          "reason": "local-storage"
+        },
+        "complete fragments memoize but unfinished fragments do not": {
+          "reason": "local-storage"
+        },
+        "empty first fragment at block boundary memoizes": {
+          "reason": "local-storage"
+        },
+        "expiry is absolute and LRU evicts the least recently used directory": {
+          "reason": "local-storage"
+        },
+        "concurrent readers and invalidation are safe": {
+          "reason": "local-storage"
+        }
+      },
+      "Tests/SweetCookieKitTests/ChromiumLocalStorageReaderTests.swift": {
+        "reads host only storage key without prefix": {
+          "reason": "local-storage"
+        },
+        "reads prefixed and partitioned storage keys": {
+          "reason": "local-storage"
+        },
+        "ignores non origin keys without prefix": {
+          "reason": "local-storage"
+        },
+        "prefers deletion tombstone from log": {
+          "reason": "local-storage"
+        },
+        "reads token candidates from level DB": {
+          "reason": "local-storage"
+        },
+        "ignores empty level DB keys": {
+          "reason": "local-storage"
+        },
+        "public reader separates schemes and ports while preserving host only keys": {
+          "reason": "local-storage"
+        }
+      },
+      "Tests/SweetCookieKitTests/ChromiumLocalStorageStreamingTests.swift": {
+        "streaming agrees with whole store merging": {
+          "reason": "local-storage"
+        },
+        "origin reads decode only matches and do not memoize": {
+          "reason": "local-storage"
+        },
+        "streams multiple table blocks with shared key prefixes": {
+          "reason": "local-storage"
+        },
+        "strict conflicts on unrelated keys still reject the snapshot": {
+          "reason": "local-storage"
+        },
+        "strict duplicate identical versions remain valid": {
+          "reason": "local-storage"
+        },
+        "strict validation groups histories and partitions large metadata": {
+          "reason": "local-storage"
+        }
+      },
+      "Tests/SweetCookieKitTests/ChromiumStrictCurrentValueTests.swift": {
+        "physical system temporary directory remains readable without standardization": {
+          "reason": "local-storage"
+        },
+        "latest session and logout": {
+          "reason": "local-storage"
+        },
+        "incomplete or ambiguous snapshots fail closed": {
+          "reason": "local-storage"
+        },
+        "missing previous log cannot revive old table value": {
+          "reason": "local-storage"
+        },
+        "raw key matching is exact": {
+          "reason": "local-storage"
+        },
+        "changes during read fail closed": {
+          "reason": "local-storage"
+        },
+        "symlink replacement never reads the replacement": {
+          "reason": "local-storage"
+        },
+        "in place mutation after read fails closed": {
+          "reason": "local-storage"
+        },
+        "directory replacement cannot redirect descriptor reads": {
+          "reason": "local-storage"
+        },
+        "replacing a parent directory does not redirect reads": {
+          "reason": "local-storage"
+        },
+        "symlinks fail closed": {
+          "reason": "local-storage"
+        },
+        "truncated live files never return an older credential": {
+          "reason": "local-storage"
+        },
+        "checksum valid malformed batch fails closed": {
+          "reason": "local-storage"
+        },
+        "malformed restart array cannot hide newer tombstones": {
+          "reason": "local-storage"
+        }
+      },
+      "Tests/SweetCookieKitTests/SnappyDecoderTests.swift": {
+        "rejectsOverflowingDeclaredLength": {
+          "reason": "local-storage"
+        },
+        "decompressesLiteralBlock": {
+          "reason": "local-storage"
+        },
+        "decompressesCopyTags": {
+          "reason": "local-storage"
+        },
+        "rejectsTruncatedOrMismatchedBlocks": {
+          "reason": "local-storage"
+        },
+        "checksEveryCopyOffset": {
+          "reason": "local-storage"
+        }
+      }
+    }
+  }
+}

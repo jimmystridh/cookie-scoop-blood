@@ -1,0 +1,181 @@
+namespace cookie_scoop
+
+/// A browser built on Chromium. Chrome, Chromium, Brave and Edge are read on macOS and Linux, the
+/// others on macOS.
+@derive(Copy, Eq)
+pub enum ChromiumBrowser {
+    Chrome
+    ChromeBeta
+    ChromeDev
+    ChromeCanary
+    Chromium
+    Brave
+    BraveBeta
+    BraveNightly
+    BraveOrigin
+    Edge
+    EdgeBeta
+    EdgeCanary
+    Arc
+    ArcBeta
+    ArcCanary
+    Dia
+    Comet
+    Vivaldi
+    Yandex
+    Opera
+    OperaNeon
+    Aside
+    EgoLite
+    Helium
+    ChatGptAtlas
+    ClaudeDesktop
+}
+
+/// The name of a password in the macOS Keychain or a Linux keyring.
+@derive(Eq)
+priv struct KeychainEntry {
+    service: str
+    account: str
+}
+
+priv struct ChromiumEntry {
+    browser: ChromiumBrowser
+    id: str
+    label: str
+    /// The user data directory below `~/Library/Application Support`.
+    mac_root: str
+    keychain: Vec<KeychainEntry>
+}
+
+priv fn chromium_entry(browser: ChromiumBrowser) -> ChromiumEntry {
+    let (id, label, mac_root) = match browser {
+        .Chrome => ("chrome", "Chrome", "Google/Chrome"),
+        .ChromeBeta => ("chrome-beta", "Chrome Beta", "Google/Chrome Beta"),
+        .ChromeDev => ("chrome-dev", "Chrome Dev", "Google/Chrome Dev"),
+        .ChromeCanary => ("chrome-canary", "Chrome Canary", "Google/Chrome Canary"),
+        .Chromium => ("chromium", "Chromium", "Chromium"),
+        .Brave => ("brave", "Brave", "BraveSoftware/Brave-Browser"),
+        .BraveBeta => ("brave-beta", "Brave Beta", "BraveSoftware/Brave-Browser-Beta"),
+        .BraveNightly => ("brave-nightly", "Brave Nightly", "BraveSoftware/Brave-Browser-Nightly"),
+        .BraveOrigin => ("brave-origin", "Brave Origin", "BraveSoftware/Brave-Origin"),
+        .Edge => ("edge", "Microsoft Edge", "Microsoft Edge"),
+        .EdgeBeta => ("edge-beta", "Microsoft Edge Beta", "Microsoft Edge Beta"),
+        .EdgeCanary => ("edge-canary", "Microsoft Edge Canary", "Microsoft Edge Canary"),
+        .Arc => ("arc", "Arc", "Arc/User Data"),
+        .ArcBeta => ("arc-beta", "Arc Beta", "Arc Beta/User Data"),
+        .ArcCanary => ("arc-canary", "Arc Canary", "Arc Canary/User Data"),
+        .Dia => ("dia", "Dia", "Dia/User Data"),
+        .Comet => ("comet", "Comet", "Comet"),
+        .Vivaldi => ("vivaldi", "Vivaldi", "Vivaldi"),
+        .Yandex => ("yandex", "Yandex Browser", "Yandex/YandexBrowser"),
+        .Opera => ("opera", "Opera", "com.operasoftware.Opera"),
+        .OperaNeon => ("opera-neon", "Opera Neon", "com.operasoftware.OperaNeon"),
+        .Aside => ("aside", "Aside", "Aside"),
+        .EgoLite => ("ego-lite", "Ego Lite", "Citro Labs/ego lite"),
+        .Helium => ("helium", "Helium", "net.imput.helium"),
+        .ChatGptAtlas => ("chatgpt-atlas", "ChatGPT Atlas", "com.openai.atlas/browser-data/host"),
+        .ClaudeDesktop => ("claude-desktop", "Claude", "Claude"),
+    }
+    ChromiumEntry { browser, id, label, mac_root, keychain: keychain_entries(browser) }
+}
+
+/// The entries to try, in order. A browser is never tried with another vendor's password.
+priv fn keychain_entries(browser: ChromiumBrowser) -> Vec<KeychainEntry> {
+    let pairs: Vec<(str, str)> = match browser {
+        .Chrome | .ChromeBeta | .ChromeDev | .ChromeCanary => [("Chrome Safe Storage", "Chrome")],
+        .Chromium => [("Chromium Safe Storage", "Chromium")],
+        .Brave | .BraveBeta | .BraveNightly | .BraveOrigin => [("Brave Safe Storage", "Brave")],
+        .Edge | .EdgeBeta | .EdgeCanary =>
+            [("Microsoft Edge Safe Storage", "Microsoft Edge"), ("Microsoft Edge", "Microsoft Edge")],
+        .Arc => [("Arc Safe Storage", "Arc")],
+        .ArcBeta => [("Arc Safe Storage", "Arc Beta")],
+        .ArcCanary => [("Arc Safe Storage", "Arc Canary")],
+        .Dia => [("Dia Safe Storage", "Dia")],
+        .Comet => [("Comet Safe Storage", "Comet")],
+        .Vivaldi => [("Vivaldi Safe Storage", "Vivaldi")],
+        .Yandex => [("Yandex Safe Storage", "Yandex")],
+        .Opera | .OperaNeon => [("Opera Safe Storage", "Opera")],
+        .Aside => [("Aside Safe Storage", "Aside")],
+        .EgoLite => [("ego safe storage", "ego")],
+        .Helium => [
+            ("Helium Storage Key", "Helium"),
+            ("Helium Safe Storage", "Helium"),
+            ("net.imput.helium Safe Storage", "net.imput.helium"),
+        ],
+        .ChatGptAtlas => [
+            ("ChatGPT Atlas Safe Storage", "ChatGPT Atlas"),
+            ("ChatGPT Atlas Safe Storage", "com.openai.atlas"),
+            ("com.openai.atlas Safe Storage", "com.openai.atlas"),
+        ],
+        .ClaudeDesktop => [("Claude Safe Storage", "Claude Key")],
+    }
+    let entries: Vec<KeychainEntry> = []
+    for pair in pairs { entries.push(KeychainEntry { service: pair.0.clone(), account: pair.1.clone() }) }
+    entries
+}
+
+/// Every known browser, in the order an unnamed database path is matched against them.
+pub fn ChromiumBrowser.all() -> Vec<ChromiumBrowser> {
+    [
+        .Chrome, .Chromium, .Brave, .Arc, .Dia, .Edge, .ChromeBeta, .ChromeDev, .ChromeCanary, .BraveBeta,
+        .BraveNightly, .BraveOrigin, .EdgeBeta, .EdgeCanary, .ArcBeta, .ArcCanary, .Comet, .Vivaldi, .Yandex, .Opera,
+        .OperaNeon, .Aside, .EgoLite, .Helium, .ChatGptAtlas, .ClaudeDesktop,
+    ]
+}
+
+/// The command-line name, such as `brave-beta`.
+pub fn ChromiumBrowser.id(browser: ChromiumBrowser) -> str { chromium_entry(browser).id }
+
+/// The name people know it by.
+pub fn ChromiumBrowser.label(browser: ChromiumBrowser) -> str { chromium_entry(browser).label }
+
+/// The browser with this [[ChromiumBrowser.id]].
+pub fn ChromiumBrowser.parse(text: str) -> Option<ChromiumBrowser> {
+    let wanted = std.text.ascii_lower_str(text.trim())
+    for browser in ChromiumBrowser.all() {
+        if browser.id() == wanted { return .Some(browser) }
+    }
+    .None
+}
+
+/// The family its cookies are reported under.
+pub fn ChromiumBrowser.family(browser: ChromiumBrowser) -> Browser {
+    if browser is .Edge | .EdgeBeta | .EdgeCanary { .Edge } else { .Chrome }
+}
+
+/// Where the browser keeps its profiles on this system. Empty when it is not read here.
+priv fn chromium_roots(browser: ChromiumBrowser) -> Vec<str> needs { std.sys.Env, Platform } {
+    let .Some(home) = home_directory() else { return [] }
+    match Platform.os() {
+        .MacOs => [std.path.join(home, "Library/Application Support/${chromium_entry(browser).mac_root}")],
+        .Linux => linux_chromium_roots(browser, home),
+        _ => [],
+    }
+}
+
+priv fn linux_chromium_roots(browser: ChromiumBrowser, home: str) -> Vec<str> needs { std.sys.Env } {
+    let config = linux_config_directory(home)
+    match browser {
+        .Chrome => [
+            std.path.join(config, "google-chrome"),
+            std.path.join(home, ".var/app/com.google.Chrome/config/google-chrome"),
+        ],
+        .Chromium => [
+            std.path.join(config, "chromium"),
+            std.path.join(home, "snap/chromium/common/chromium"),
+            std.path.join(home, ".var/app/org.chromium.Chromium/config/chromium"),
+        ],
+        .Brave => [
+            std.path.join(config, "BraveSoftware/Brave-Browser"),
+            std.path.join(home, "snap/brave/common/BraveSoftware/Brave-Browser"),
+            std.path.join(home, ".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser"),
+        ],
+        .Edge => [std.path.join(config, "microsoft-edge")],
+        _ => [],
+    }
+}
+
+priv fn is_read_on(browser: ChromiumBrowser, os: std.os.Os) -> bool {
+    os is .MacOs || (os is .Linux && browser is .Chrome | .Chromium | .Brave | .Edge)
+}

@@ -1,0 +1,268 @@
+namespace cookie_scoop
+
+priv const RECOVERY: str = "sessionstore-backups/recovery.jsonlz4"
+priv const RECOVERY_BACKUP: str = "sessionstore-backups/recovery.baklz4"
+priv const CLEAN_SESSION: str = "sessionstore.jsonlz4"
+
+/// A profile whose database holds one cookie, `persistent`.
+priv fn session_profile(version: i64, same_site: i64) needs { std.sys.Fs } fails { bsqlite.Error, std.sys.IoError } {
+    let expiry: i64 = if version >= 16 { 4_000_000_000_000 } else { 4_000_000_000 }
+    firefox_database("/f/cookies.sqlite", version, [FirefoxRow { host: ".example.com", name: "persistent", value: "synthetic-db", expiry, same_site }])?
+}
+
+priv fn write_session(name: str, cookies: [SessionCookie]) needs { std.sys.Fs } fails { std.sys.IoError, lz4.Error } {
+    write_bytes("/f/$name", packed_json(session_json(cookies))?)?
+}
+
+priv fn at_profile() -> Options { Options { browsers: [.Firefox], firefox_profiles: .Selected(["/f"]) } }
+
+priv fn stored_in_example() -> Extraction needs { Machine } fails { Error } { get_cookies_for_domain("example.com", at_profile())? }
+
+test "reads compressed recovery session cookies beside the database, for every build" {
+    for build in FirefoxBuild.all() {
+        provide { FakeMac } {
+            session_profile(15, 0)?
+            write_session(RECOVERY, [SessionCookie { host: ".example.com" }])?
+            let database = std.sys.Fs.read("/f/cookies.sqlite")?
+            let recovery = std.sys.Fs.read("/f/$RECOVERY")?
+            let options = at_profile()
+            options.firefox = .Some(build)
+            let read = get_cookies_for_domain("example.com", options)?
+            assert read.warnings.is_empty()
+            assert names_of(read.cookies) == ["persistent", "login"]
+            assert read.cookies[1] == Cookie {
+                name: "login",
+                value: "synthetic-session",
+                domain: .Some("example.com"),
+                host_only: .Some(false),
+                path: .Some("/"),
+                secure: .Some(true),
+                http_only: .Some(true),
+                same_site: .Some(SameSite.None),
+                source: .Some(Source { browser: .Firefox, profile: .Some("f") }),
+            }
+            assert std.sys.Fs.read("/f/cookies.sqlite")? == database
+            assert std.sys.Fs.read("/f/$RECOVERY")? == recovery
+        }
+    }
+}
+
+test "the database wins duplicates while scope and path stay distinct" {
+    provide { FakeMac } {
+        session_profile(15, 0)?
+        write_session(RECOVERY, [
+            SessionCookie { host: ".example.com", name: "persistent", value: "stale" },
+            SessionCookie { name: "persistent", value: "host-only" },
+            SessionCookie { host: ".example.com", name: "persistent", value: "different-path", path: "/app" },
+            SessionCookie { value: "first" },
+            SessionCookie { value: "second" },
+        ])?
+        let cookies = stored_in_example()?.cookies
+        assert values_of(cookies) == ["synthetic-db", "host-only", "different-path", "first"]
+        assert cookies[0].host_only == .Some(false) && cookies[1].host_only == .Some(true)
+        assert cookies[2].path == .Some("/app")
+    }
+}
+
+test "recovery does not bring back an expired database cookie, or replace one with an unknown SameSite" {
+    for (seconds, same_site, expected) in [(4_000_000_001i64, 0i64, 0u64), (200i64, 999i64, 1u64)] {
+        provide { FakeMac } {
+            std.sys.Clock.Test.advance(std.time.seconds(seconds))
+            session_profile(15, same_site)?
+            write_session(RECOVERY, [SessionCookie { host: ".example.com", name: "persistent", value: "stale" }])?
+            let cookies = stored_in_example()?.cookies
+            assert cookies.len() == expected
+            for cookie in cookies { assert cookie.value == "synthetic-db" && cookie.same_site is .None }
+        }
+    }
+}
+
+test "a recorded recovery expiry takes part in filtering but the cookie stays a session cookie" {
+    for (version, factor) in [(15i64, 1i64), (16i64, 1_000i64)] {
+        provide { FakeMac } {
+            std.sys.Clock.Test.advance(std.time.seconds(200))
+            session_profile(version, 0)?
+            write_session(RECOVERY, [
+                SessionCookie { name: "expired", extra: ",\"expiry\":${100 * factor}" },
+                SessionCookie { name: "fresh", extra: ",\"expiry\":${300 * factor}" },
+                SessionCookie { name: "invalid", extra: ",\"expiry\":true" },
+                SessionCookie { name: "session" },
+            ])?
+            let cookies = stored_in_example()?.cookies
+            assert names_of(cookies) == ["persistent", "fresh", "session"]
+            assert cookies[0].expires == .Some(4_000_000_000) && cookies[1].expires is .None
+            let options = at_profile()
+            options.include_expired = true
+            assert names_of(get_cookies_for_domain("example.com", options)?.cookies) == ["persistent", "expired", "fresh", "session"]
+        }
+    }
+}
+
+test "an entry without a path gets the root, and one without a name is left out" {
+    provide { FakeMac } {
+        session_profile(15, 0)?
+        write_bytes("/f/$RECOVERY", packed_json("{\"cookies\":[{\"host\":\"example.com\",\"value\":\"unnamed\"},{\"host\":\"example.com\",\"name\":\"n\",\"value\":\"v\"}]}")?)?
+        let cookies = stored_in_example()?.cookies
+        assert names_of(cookies) == ["persistent", "n"]
+        assert cookies[1].path == .Some("/") && cookies[1].expires is .None
+    }
+}
+
+test "isolated and partitioned recovery cookies are not passed off as ordinary ones" {
+    provide { FakeMac } {
+        session_profile(15, 0)?
+        let isolated: Vec<SessionCookie> = []
+        for attributes in ["{\"userContextId\":3}", "{\"partitionKey\":\"(https,example.org)\"}", "{\"privateBrowsingId\":1}", "{\"firstPartyDomain\":\"example.org\"}", "{\"futureIsolation\":1}", "\"^userContextId=1\""] {
+            isolated.push(SessionCookie { value: "isolated", attributes: attributes.clone() })
+        }
+        isolated.push(SessionCookie { name: "partition-flag", value: "isolated", extra: ",\"isPartitioned\":true" })
+        isolated.push(SessionCookie { value: "ordinary", attributes: "{\"userContextId\":0,\"privateBrowsingId\":0,\"firstPartyDomain\":\"\",\"partitionKey\":\"\"}" })
+        write_session(RECOVERY, isolated)?
+        assert values_of(stored_in_example()?.cookies) == ["synthetic-db", "ordinary"]
+    }
+}
+
+test "recovery uses the requested scope" {
+    provide { FakeMac } {
+        session_profile(15, 0)?
+        write_session(RECOVERY, [
+            SessionCookie { host: ".example.com", name: "root" },
+            SessionCookie { host: "sub.example.com", name: "sub" },
+            SessionCookie { host: "example.com.other", name: "contains" },
+            SessionCookie { host: "unrelated.test", name: "unrelated" },
+        ])?
+        assert names_of(get_cookies_for_domain("EXAMPLE.COM", at_profile())?.cookies) == ["persistent", "root", "sub"]
+        assert names_of(get_cookies(["https://example.com"], at_profile())?.cookies) == ["persistent", "root"]
+        let options = at_profile()
+        options.names = ["sub"]
+        assert names_of(get_cookies_for_domain("example.com", options)?.cookies) == ["sub"]
+    }
+}
+
+test "the backup is used only when the current file is absent" {
+    provide { FakeMac } {
+        session_profile(15, 0)?
+        assert values_of(stored_in_example()?.cookies) == ["synthetic-db"]
+        write_session(RECOVERY_BACKUP, [SessionCookie { value: "backup" }])?
+        assert values_of(stored_in_example()?.cookies) == ["synthetic-db", "backup"]
+        write_session(RECOVERY, [SessionCookie { value: "primary" }])?
+        assert values_of(stored_in_example()?.cookies) == ["synthetic-db", "primary"]
+        write_session(RECOVERY, [])?
+        assert values_of(stored_in_example()?.cookies) == ["synthetic-db"]
+        write_file("/f/$RECOVERY", "corrupt current snapshot")?
+        assert stored_in_example()?.warnings == ["Failed reading Firefox session cookies: the session file is malformed"]
+        assert values_of(stored_in_example()?.cookies) == ["synthetic-db"]
+    }
+}
+
+test "the file of a clean shutdown comes before an old backup" {
+    provide { FakeMac } {
+        session_profile(15, 0)?
+        write_session(RECOVERY_BACKUP, [SessionCookie { value: "stale-backup" }])?
+        write_session(CLEAN_SESSION, [SessionCookie { value: "clean" }])?
+        assert values_of(stored_in_example()?.cookies) == ["synthetic-db", "clean"]
+        write_session(RECOVERY, [SessionCookie { value: "current" }])?
+        assert values_of(stored_in_example()?.cookies) == ["synthetic-db", "current"]
+        std.sys.Fs.remove("/f/$RECOVERY")?
+        write_file("/f/$CLEAN_SESSION", "corrupt clean snapshot")?
+        assert values_of(stored_in_example()?.cookies) == ["synthetic-db"]
+    }
+}
+
+test "a recovery cookie with an unset SameSite is kept, and one with an unknown policy is not" {
+    provide { FakeMac } {
+        session_profile(15, 0)?
+        write_session(RECOVERY, [
+            SessionCookie { host: ".example.com", name: "unset", value: "kept", same_site: 256 },
+            SessionCookie { host: ".example.com", name: "unknown", value: "dropped", same_site: 999 },
+        ])?
+        let cookies = stored_in_example()?.cookies
+        assert names_of(cookies) == ["persistent", "unset"]
+        assert cookies[1].same_site is .None
+    }
+}
+
+test "an isolated database cookie does not hide an ordinary recovery cookie" {
+    provide { FakeMac } {
+        firefox_database("/f/cookies.sqlite", 15, [
+            FirefoxRow { host: ".example.com", name: "persistent", expiry: 4_000_000_000, attributes: "^userContextId=2" },
+            FirefoxRow { host: ".example.com", name: "partitioned", expiry: 4_000_000_000, partitioned: 1 },
+            FirefoxRow { host: ".example.com", name: "unspecified", expiry: 4_000_000_000, same_site: 256 },
+        ])?
+        write_session(RECOVERY, [SessionCookie { host: ".example.com", name: "persistent", value: "ordinary", same_site: 2 }])?
+        let read = stored_in_example()?
+        assert names_of(read.cookies) == ["unspecified", "persistent"]
+        assert read.cookies[0].same_site is .None && read.cookies[1].same_site == .Some(.Strict)
+        assert read.cookies[1].value == "ordinary"
+        assert read.warnings == ["2 Firefox cookie(s) with partition or container provenance were excluded."]
+    }
+}
+
+test "malformed entries do not hide valid cookies" {
+    provide { FakeMac } {
+        session_profile(15, 0)?
+        write_bytes("/f/$RECOVERY", packed_json("{\"cookies\":[\"invalid entry\",{\"host\":\"example.com\",\"name\":\"missing-value\",\"path\":\"/\"},{\"host\":\"\",\"name\":\"empty-host\",\"path\":\"/\",\"value\":\"invalid\"},{\"host\":\"example.com\",\"name\":\"minimal\",\"path\":\"/\",\"value\":\"\"},{\"host\":\"example.com\",\"name\":\"unicode\",\"value\":\"synthetic-🍪\"}]}")?)?
+        let cookies = stored_in_example()?.cookies
+        assert names_of(cookies) == ["persistent", "minimal", "unicode"]
+        assert cookies[1].value.is_empty() && cookies[1].secure == .Some(false) && cookies[1].http_only == .Some(false)
+        assert cookies[2].value == "synthetic-🍪"
+    }
+}
+
+priv fn problem_in(file: [u8]) -> Option<RecoveryProblem> { (try parse_recovery(file)).err() }
+
+test "a session file cut short anywhere, or with a wrong length or magic, is refused" {
+    let json = session_json([SessionCookie {}])
+    let file = packed_json(json)?
+    assert problem_in(file) is .None
+    for len in 0..file.len() { assert problem_in(file[..len]) == .Some(.Malformed) }
+    let block = lz4.compress_block(json)?
+    let len = json.len().to_u32()
+    for wrong in [0u32, len - 1, len + 1] { assert problem_in(mozlz4_file(wrong, block)) == .Some(.Malformed) }
+    assert problem_in(mozlz4_file(std.u32.MAX, block)) == .Some(.TooLarge)
+    file[0] = 0
+    assert problem_in(file) == .Some(.Malformed)
+}
+
+priv layer GrownFile(path: str, len: u64): std.sys.Fs needs { std.sys.Fs } {
+    fn stat_follow_os(target: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        let stat = std.sys.Fs.stat_follow_os(target)?
+        if (target.to_str() ?? "") == path { stat.len = len }
+        stat
+    }
+    ..
+}
+
+test "malformed and oversized session files leave the database's cookies and say why" {
+    provide { std.sys.MemFs } {
+        session_profile(15, 0)?
+        for json in ["invalid JSON", "[1"] {
+            write_bytes("/f/$RECOVERY", packed_json(json)?)?
+            provide { std.sys.Env.Test, MacPlatform, ScriptedCommands, StubProcess, SafeStorage.System, std.sys.Clock.Test } {
+                let read = stored_in_example()?
+                assert names_of(read.cookies) == ["persistent"]
+                assert read.warnings == ["Failed reading Firefox session cookies: the session file is malformed"]
+            }
+        }
+        write_bytes("/f/$RECOVERY", packed_json("{\"cookies\":false}")?)?
+        provide { std.sys.Env.Test, MacPlatform, ScriptedCommands, StubProcess, SafeStorage.System, std.sys.Clock.Test } {
+            assert names_of(stored_in_example()?.cookies) == ["persistent"]
+            provide { GrownFile("/f/$RECOVERY", 67_108_865) } {
+                let read = stored_in_example()?
+                assert names_of(read.cookies) == ["persistent"]
+                assert read.warnings == ["Failed reading Firefox session cookies: the session file is too large"]
+            }
+        }
+    }
+}
+
+test "accepts an independently encoded literal LZ4 block" {
+    let json = "{\"cookies\":[{\"host\":\"example.com\",\"name\":\"literal\",\"path\":\"/\",\"value\":\"ok\"}]}"
+    let block: Vec<u8> = [0xf0, (json.len() - 15).to_u8()]
+    block.push_bytes(json)
+    provide { FakeMac } {
+        session_profile(15, 0)?
+        write_bytes("/f/$RECOVERY", mozlz4_file(json.len().to_u32(), block))?
+        assert names_of(stored_in_example()?.cookies) == ["persistent", "literal"]
+    }
+}

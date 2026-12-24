@@ -1,0 +1,136 @@
+namespace cookie_scoop
+
+priv const SAFARI_FILE: str = "Cookies.binarycookies"
+priv const SAFARI_LEGACY_DIR: str = "Library/Cookies"
+priv const SAFARI_DEFAULT_DIR: str = "Library/Containers/com.apple.Safari/Data/Library/Cookies"
+/// Where Safari keeps the cookies of its other profiles, one folder each.
+priv const SAFARI_PROFILE_DIRS: [str; 2] = [
+    "Library/Containers/com.apple.Safari/Data/Library/WebKit/WebsiteDataStore",
+    "Library/WebKit/WebsiteDataStore",
+]
+priv const MAX_STORE_DEPTH: u64 = 6
+
+priv struct SafariStore {
+    path: str
+    /// `.None` for a store found without asking for a profile.
+    profile: Option<str>
+}
+
+/// The wanted cookies of every Safari store the lookups find. Safari exists on macOS only, and
+/// elsewhere there is nothing to report.
+priv fn read_safari(lookups: [Selector], filter: Filter) -> Extraction
+    needs { std.sys.Fs, std.sys.Env, Platform } {
+    let result = Extraction {}
+    if !(Platform.os() is .MacOs) { return result }
+    let seen: Set<str> = Set.new()
+    let only_files = true
+    for selector in lookups {
+        let stores = safari_stores(selector)
+        if stores.is_empty() { result.warnings.push("Safari $SAFARI_FILE not found.") }
+        for store in stores {
+            if store.profile is .Some(_) { only_files = false }
+            if seen.insert(canonical(store.path)) { append(mut result, read_safari_store(store, filter)) }
+        }
+    }
+    if only_files { result.cookies = without_duplicates(std.mem.take(mut result.cookies)) }
+    result
+}
+
+priv fn safari_stores(selector: Selector) -> Vec<SafariStore> needs { std.sys.Fs, std.sys.Env } {
+    match selector {
+        .Named(name) => {
+            let explicit = expand_home(name)
+            if looks_like_path(name) || is_file(explicit) { return [SafariStore { path: explicit, profile: .None }] }
+            let wanted = std.text.ascii_lower_str(name)
+            let matching: Vec<SafariStore> = []
+            let stores = all_safari_stores()
+            for store in move stores {
+                if std.text.ascii_lower_str(store.profile ?? "") == wanted { matching.push(move store) }
+            }
+            matching
+        }
+        .All => all_safari_stores(),
+        .Default => default_safari_store(),
+    }
+}
+
+/// The first store that can be read. One that only lacks permission is better than none, since
+/// reading it says so.
+priv fn default_safari_store() -> Vec<SafariStore> needs { std.sys.Fs, std.sys.Env } {
+    let .Some(home) = home_directory() else { return [] }
+    let denied: Vec<SafariStore> = []
+    for directory in [SAFARI_LEGACY_DIR, SAFARI_DEFAULT_DIR] {
+        let path = std.path.join(home, "$directory/$SAFARI_FILE")
+        match (try stat_of(path)) {
+            .Ok(_) => return [SafariStore { path, profile: .None }],
+            .Err(e) => {
+                if e.kind is .Denied && denied.is_empty() { denied.push(SafariStore { path, profile: .None }) }
+            }
+        }
+    }
+    denied
+}
+
+priv fn all_safari_stores() -> Vec<SafariStore> needs { std.sys.Fs, std.sys.Env } {
+    let .Some(home) = home_directory() else { return [] }
+    let stores: Vec<SafariStore> = []
+    for (directory, profile) in [(SAFARI_LEGACY_DIR, "Legacy"), (SAFARI_DEFAULT_DIR, "Default")] {
+        let path = std.path.join(home, "$directory/$SAFARI_FILE")
+        let present = match (try stat_of(path)) {
+            .Ok(_) => true,
+            .Err(e) => e.kind is .Denied,
+        }
+        if present { stores.push(SafariStore { path, profile: .Some(profile.clone()) }) }
+    }
+    for directory in SAFARI_PROFILE_DIRS {
+        let root = std.path.join(home, directory)
+        for name in directories_in(root) { add_stores_below(std.path.join(root, name), name, MAX_STORE_DEPTH, mut stores) }
+    }
+    stores
+}
+
+priv fn add_stores_below(directory: str, profile: str, depth: u64, mut stores: Vec<SafariStore>) needs { std.sys.Fs } {
+    let path = std.path.join(directory, SAFARI_FILE)
+    if is_file(path) { stores.push(SafariStore { path, profile: .Some(profile.clone()) }) }
+    if depth == 0 { return }
+    for name in directories_in(directory) { add_stores_below(std.path.join(directory, name), profile, depth - 1, mut stores) }
+}
+
+/// The names of the visible folders in a folder, sorted. Links are not followed.
+priv fn directories_in(directory: str) -> Vec<str> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(directory) catch { std.sys.IoError { .. } => return [] }
+    let names: Vec<str> = []
+    for entry in entries {
+        if entry.kind is .Dir && !entry.name.starts_with(".") { names.push(entry.name.clone()) }
+    }
+    names.sort()
+    names
+}
+
+priv fn read_safari_store(store: SafariStore, filter: Filter) -> Extraction needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(store.path) catch {
+        std.sys.IoError { kind, .. } => {
+            let hint = if kind is .Denied { ". Allow this program Full Disk Access." } else { "" }
+            return Extraction { warnings: ["Failed to read Safari cookies: ${kind.message()}$hint"] }
+        }
+    }
+    let pages = decode_binary_cookies(bytes) catch {
+        MalformedStore {} => return Extraction { warnings: ["Failed to read Safari cookies: the file is malformed"] }
+    }
+    let source = Source {
+        browser: .Safari,
+        profile: store.profile.clone(),
+        store_id: if store.profile is .Some(_) { .Some(store.path.clone()) } else { .None },
+    }
+    let cookies: Vec<Cookie> = []
+    for cookie in pages.cookies {
+        if !wants_name(filter, cookie.name) || !is_current(filter, cookie.expires) { continue }
+        if !in_scope(filter.scope, cookie.domain ?? "", cookie.host_only ?? false) { continue }
+        let kept = cookie.clone()
+        kept.source = .Some(source.clone())
+        cookies.push(move kept)
+    }
+    let warnings: Vec<str> = []
+    if pages.malformed != 0 { warnings.push("${pages.malformed} malformed Safari cookie record(s) were skipped.") }
+    Extraction { cookies: without_duplicates(move cookies), warnings }
+}

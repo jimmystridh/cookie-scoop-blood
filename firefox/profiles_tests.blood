@@ -1,0 +1,219 @@
+namespace cookie_scoop
+
+priv const EXAMPLE: str = "https://example.com/"
+priv const LINUX_HOME: str = "/home/me"
+
+priv fn firefox_at(profiles: Profiles) -> Options {
+    Options { browsers: [.Firefox], firefox_profiles: profiles.clone(), include_expired: true }
+}
+
+priv fn one_cookie(profile: str) needs { std.sys.Fs } fails { bsqlite.Error, std.sys.IoError } {
+    firefox_database("$profile/cookies.sqlite", 15, [FirefoxRow { host: "example.com", expiry: 9_999_999_999 }])?
+}
+
+priv fn profiles_of(cookies: [Cookie]) -> Vec<str> {
+    let names: Vec<str> = []
+    for cookie in cookies {
+        if cookie.source is .Some(source) { names.push((source.profile ?? "").clone()) }
+    }
+    names
+}
+
+test "reads a database from a folder, a folder named cookies.sqlite, and the file itself" {
+    for (folder, selector) in [("/f/profile", "/f/profile"), ("/f/cookies.sqlite", "/f/cookies.sqlite"), ("/f/profile", "/f/profile/cookies.sqlite")] {
+        provide { FakeMac } {
+            one_cookie(folder)?
+            let read = get_cookies([EXAMPLE], firefox_at(.Selected([selector.clone()])))?
+            assert read.warnings.is_empty()
+            assert values_of(read.cookies) == ["value"]
+            assert profiles_of(read.cookies) == [file_name(folder) ?? ""]
+        }
+    }
+}
+
+test "returns identical cookies from cookies.sqlite and a renamed copy" {
+    provide { FakeMac } {
+        one_cookie("/f/profile")?
+        write_bytes("/f/profile/backup.sqlite", std.sys.Fs.read("/f/profile/cookies.sqlite")?)?
+        let original = get_cookies([EXAMPLE], firefox_at(.Selected(["/f/profile/cookies.sqlite"])))?
+        let backup = get_cookies([EXAMPLE], firefox_at(.Selected(["/f/profile/backup.sqlite"])))?
+        assert original.cookies.len() == 1 && original.warnings.is_empty()
+        assert original == backup
+    }
+}
+
+test "keeps cookies of equally named databases in different folders" {
+    provide { FakeMac } {
+        for (folder, value) in [("one", "a"), ("two", "b")] {
+            firefox_database("/f/$folder/backup-cookies.sqlite", 15, [FirefoxRow { host: "example.com", value: value.clone() }])?
+        }
+        let read = get_cookies([EXAMPLE], firefox_at(.Selected(["/f/one/backup-cookies.sqlite", "/f/two/backup-cookies.sqlite"])))?
+        assert values_of(read.cookies) == ["a", "b"]
+        assert profiles_of(read.cookies) == ["one", "two"]
+    }
+}
+
+test "follows a link before going up to its parent folder" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("cookie-scoop")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        std.sys.Fs.make_dir_all("$root/target/sub")?
+        std.sys.Fs.make_dir_all("$root/links")?
+        std.sys.Fs.symlink("$root/target/sub", "$root/links/link")?
+        provide { std.sys.MemFs } {
+            firefox_database("/a.sqlite", 15, [FirefoxRow { host: "example.com" }])?
+            let database = std.sys.Fs.read("/a.sqlite")?
+            provide { std.sys.SystemFs } { std.sys.Fs.write("$root/target/a.sqlite", database)? }
+        }
+        provide { std.sys.Env.Test, MacPlatform, ScriptedCommands, StubProcess, SafeStorage.System, std.sys.Clock.Test } {
+            std.sys.Env.Test.set("TMPDIR", root)
+            let read = get_cookies([EXAMPLE], firefox_at(.Selected(["$root/links/link/../a.sqlite"])))?
+            assert read.warnings.is_empty()
+            assert values_of(read.cookies) == ["value"]
+        }
+    }
+}
+
+test "finds a named profile below the default root" {
+    provide { FakeMac } {
+        at_home("/Users/me")
+        one_cookie("/Users/me/Library/Application Support/Firefox/Profiles/abc.default-release")?
+        let read = get_cookies([EXAMPLE], firefox_at(.Selected(["abc.default-release"])))?
+        assert profiles_of(read.cookies) == ["abc.default-release"]
+        std.sys.Env.Test.set("SWEET_COOKIE_FIREFOX_PROFILE", "abc.default-release")
+        assert get_cookies([EXAMPLE], firefox_at(.Default))?.cookies.len() == 1
+    }
+}
+
+test "picks the default-release profile when none is given, and every one when asked" {
+    provide { FakeMac } {
+        at_home("/Users/me")
+        let root = "/Users/me/Library/Application Support/Firefox/Profiles"
+        for name in ["aaa.default", "abc.default-release", "xyz.default"] { one_cookie("$root/$name")? }
+        assert profiles_of(get_cookies([EXAMPLE], firefox_at(.Default))?.cookies) == ["abc.default-release"]
+        assert profiles_of(get_cookies([EXAMPLE], firefox_at(.All))?.cookies) == ["aaa.default", "abc.default-release", "xyz.default"]
+    }
+}
+
+test "an unreadable root or a missing profile is a warning" {
+    provide { FakeMac } {
+        at_home("/Users/me")
+        for profiles in [Profiles.Default, Profiles.Selected(["/missing/profile"]), Profiles.Selected(["missing"]), Profiles.All] {
+            assert get_cookies([EXAMPLE], firefox_at(profiles))? == Extraction { warnings: ["Firefox cookies database not found."] }
+        }
+        write_file("/Users/me/Library/Application Support/Firefox/Profiles", "not a dir")?
+        assert get_cookies([EXAMPLE], firefox_at(.Default))?.warnings == ["Firefox cookies database not found."]
+    }
+    provide { FakeLinux } {
+        at_home(LINUX_HOME)
+        for profiles in [Profiles.Default, Profiles.Selected(["missing"]), Profiles.All] {
+            assert get_cookies([EXAMPLE], firefox_at(profiles))? == Extraction { warnings: ["Firefox cookies database not found."] }
+        }
+    }
+}
+
+test "finds the default profile in every linux root, native and container" {
+    for root in ["/xdg/mozilla/firefox", "$LINUX_HOME/.mozilla/firefox", "$LINUX_HOME/snap/firefox/common/.mozilla/firefox", "$LINUX_HOME/.var/app/org.mozilla.firefox/.mozilla/firefox", "$LINUX_HOME/.var/app/org.mozilla.firefox/config/mozilla/firefox"] {
+        for profiles in [Profiles.Default, Profiles.Selected(["abc.default-release"])] {
+            provide { FakeLinux } {
+                at_home(LINUX_HOME)
+                std.sys.Env.Test.set("XDG_CONFIG_HOME", "/xdg")
+                one_cookie("$root/abc.default-release")?
+                let read = get_cookies([EXAMPLE], firefox_at(profiles))?
+                assert read.warnings.is_empty()
+                assert profiles_of(read.cookies) == ["abc.default-release"]
+            }
+        }
+    }
+}
+
+test "skips folders that are no profile before choosing a snap default" {
+    provide { FakeLinux } {
+        at_home(LINUX_HOME)
+        let root = "$LINUX_HOME/snap/firefox/common/.mozilla/firefox"
+        std.sys.Fs.make_dir_all("$root/Crash Reports")?
+        one_cookie("$root/rvwkamqb.default")?
+        let read = get_cookies([EXAMPLE], firefox_at(.Default))?
+        assert profiles_of(read.cookies) == ["rvwkamqb.default"] && read.warnings.is_empty()
+    }
+}
+
+test "reads all profiles across every linux root, but only the first root by default" {
+    provide { FakeLinux } {
+        at_home(LINUX_HOME)
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/xdg")
+        let expected: Vec<str> = []
+        for root in firefox_roots(.None) {
+            let name = "profile-${expected.len()}.default-release"
+            one_cookie("$root/$name")?
+            expected.push(name)
+        }
+        assert expected.len() == 5
+        assert profiles_of(get_cookies([EXAMPLE], firefox_at(.All))?.cookies) == expected
+        assert profiles_of(get_cookies([EXAMPLE], firefox_at(.Default))?.cookies) == ["profile-0.default-release"]
+    }
+}
+
+test "uses ~/.config when XDG_CONFIG_HOME is unset, empty or relative" {
+    for configured in [Option.None<str>, Option.Some(""), Option.Some("relative/path")] {
+        provide { FakeLinux } {
+            at_home(LINUX_HOME)
+            if configured is .Some(path) { std.sys.Env.Test.set("XDG_CONFIG_HOME", path) }
+            one_cookie("$LINUX_HOME/.config/mozilla/firefox/abc.default-release")?
+            assert get_cookies([EXAMPLE], firefox_at(.Default))?.cookies.len() == 1
+        }
+    }
+}
+
+priv fn channel_profile(directory: str, remoting_name: Option<str>) needs { std.sys.Fs } fails { bsqlite.Error, std.sys.IoError } {
+    let profile = "/Users/me/Library/Application Support/Firefox/Profiles/$directory"
+    one_cookie(profile)?
+    let .Some(name) = remoting_name else { return }
+    let resources = "/Users/me/Applications/$name/Contents/Resources"
+    write_file("$resources/application.ini", "[App]\nRemotingName=$name\n")?
+    write_file("$profile/compatibility.ini", "[Compatibility]\nLastAppDir=$resources/browser\n")?
+}
+
+test "each Firefox channel gets its own profiles, and unclaimed ones are the release's" {
+    provide { FakeMac } {
+        at_home("/Users/me")
+        channel_profile("release.default-release", .Some("firefox"))?
+        channel_profile("esr.default-esr", .Some("firefox-esr"))?
+        channel_profile("beta.default-beta", .Some("firefox-beta"))?
+        channel_profile("developer.dev-edition-default", .Some("firefox-dev"))?
+        channel_profile("nightly.default-nightly", .Some("firefox-nightly"))?
+        channel_profile("legacy.default", .None)?
+        let cases: Vec<(FirefoxBuild, Vec<str>)> = [
+            (.Release, ["esr.default-esr", "legacy.default", "release.default-release"]),
+            (.Beta, ["beta.default-beta"]),
+            (.Developer, ["developer.dev-edition-default"]),
+            (.Nightly, ["nightly.default-nightly"]),
+        ]
+        for (build, expected) in cases {
+            let options = firefox_at(.All)
+            options.firefox = .Some(build)
+            assert profiles_of(get_cookies([EXAMPLE], options)?.cookies) == expected
+        }
+        assert get_cookies([EXAMPLE], firefox_at(.All))?.cookies.len() == 6
+    }
+}
+
+test "Zen has its own profile folder, on macOS only" {
+    let options = firefox_at(.Default)
+    options.firefox = .Some(.Zen)
+    provide { FakeMac } {
+        at_home("/Users/me")
+        one_cookie("/Users/me/Library/Application Support/zen/Profiles/abc.Default (release)")?
+        assert get_cookies([EXAMPLE], options)?.cookies.len() == 1
+    }
+    provide { FakeLinux } {
+        assert get_cookies([EXAMPLE], options)?.warnings == ["Zen profile discovery is unavailable on this platform."]
+    }
+}
+
+test "a build is parsed by its command-line name" {
+    for build in FirefoxBuild.all() { assert FirefoxBuild.parse(build.id()) == .Some(build) }
+    assert FirefoxBuild.parse(" Beta ") == .Some(.Beta)
+    assert FirefoxBuild.parse("esr") is .None
+}

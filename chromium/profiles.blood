@@ -1,0 +1,150 @@
+namespace cookie_scoop
+
+/// A Chromium cookie database and the name of the profile directory that holds it.
+@derive(Eq)
+priv struct ProfileDatabase {
+    path: str
+    profile: Option<str>
+}
+
+priv const DEFAULT_PROFILE: str = "Default"
+
+/// The databases one lookup finds below `roots`. Files that may not be read add a warning.
+priv fn chromium_databases(roots: [str], selector: Selector, mut warnings: Vec<str>) -> Vec<ProfileDatabase>
+    needs { std.sys.Fs, std.sys.Env } {
+    if selector is .Named(name) {
+        let explicit = expand_home(name)
+        if looks_like_path(name) || is_file(explicit) {
+            let found = if is_readable_file(explicit, mut warnings) {
+                Option.Some(explicit)
+            } else {
+                first_named_database([explicit, std.path.join(explicit, DEFAULT_PROFILE)], mut warnings)
+            }
+            return match found {
+                .Some(path) => [database_at(path)],
+                .None => [],
+            }
+        }
+    }
+    let databases: Vec<ProfileDatabase> = []
+    for root in roots {
+        match selector {
+            .Default => {
+                if cookies_in(std.path.join(root, DEFAULT_PROFILE), mut warnings) is .Some(path) { return [database_at(path)] }
+            }
+            .Named(name) => {
+                if named_profile(root, name, mut warnings) is .Some(path) { return [database_at(path)] }
+            }
+            .All => {
+                for directory in profile_directories(root, mut warnings) {
+                    if cookies_in(directory, mut warnings) is .Some(path) { databases.push(database_at(path)) }
+                }
+            }
+        }
+    }
+    databases
+}
+
+priv fn first_named_database(directories: [str], mut warnings: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    for directory in directories {
+        if cookies_in(directory, mut warnings) is .Some(path) { return .Some(path) }
+    }
+    .None
+}
+
+/// A profile by directory name, else by the name its user gave it.
+priv fn named_profile(root: str, name: str, mut warnings: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    if cookies_in(std.path.join(root, name), mut warnings) is .Some(path) { return .Some(path) }
+    let wanted = std.text.ascii_lower_str(name)
+    for alias in profile_aliases(root, mut warnings) {
+        if std.text.ascii_lower_str(alias.name) != wanted { continue }
+        if cookies_in(std.path.join(root, alias.directory), mut warnings) is .Some(path) { return .Some(path) }
+    }
+    .None
+}
+
+/// Every directory that may be a profile: `Default` first, then by name.
+priv fn profile_directories(root: str, mut warnings: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let names: Set<str> = Set.new()
+    for alias in profile_aliases(root, mut warnings) { let _ = names.insert(alias.directory.clone()) }
+    let entries = std.sys.Fs.list(root) catch {
+        std.sys.IoError { kind, .. } => {
+            warn_if_denied(kind, root, mut warnings)
+            []
+        }
+    }
+    for entry in entries { let _ = names.insert(entry.name.clone()) }
+    let ordered: Vec<str> = std.slice.to_vec(names.items_view())
+    ordered.sort()
+    let directories: Vec<str> = []
+    if names.contains(DEFAULT_PROFILE) { directories.push(std.path.join(root, DEFAULT_PROFILE)) }
+    for name in ordered {
+        if name != DEFAULT_PROFILE { directories.push(std.path.join(root, name)) }
+    }
+    directories
+}
+
+priv struct ProfileAlias {
+    directory: str
+    name: str
+}
+
+/// The display names in `Local State`. A directory that is not a plain name is ignored, since it
+/// could lead out of the root.
+priv fn profile_aliases(root: str, mut warnings: Vec<str>) -> Vec<ProfileAlias> needs { std.sys.Fs } {
+    let path = std.path.join(root, "Local State")
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind, .. } => {
+            warn_if_denied(kind, path, mut warnings)
+            return []
+        }
+    }
+    read_profile_aliases(bytes) catch { std.json.Bad { .. } => [] }
+}
+
+priv fn read_profile_aliases(local_state: [u8]) -> Vec<ProfileAlias> fails { std.json.Bad } {
+    let state = std.json.Value.parse_bytes(local_state)?
+    let aliases: Vec<ProfileAlias> = []
+    if state.get_view("profile") is .Some(profile) && profile.get_view("info_cache") is .Some(cache) &&
+        cache is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let directory = keys[i].clone()
+            if directory.is_empty() || directory == "." || directory == ".." || looks_like_path(directory) { continue }
+            if values[i].get_view("name") is .Some(name) && name.as_str() is .Some(text) {
+                aliases.push(ProfileAlias { directory, name: text })
+            }
+        }
+    }
+    aliases
+}
+
+priv fn cookies_in(directory: str, mut warnings: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    for name in ["Cookies", "Network/Cookies"] {
+        let path = std.path.join(directory, name)
+        if is_readable_file(path, mut warnings) { return .Some(path) }
+    }
+    .None
+}
+
+priv fn is_readable_file(path: str, mut warnings: Vec<str>) -> bool needs { std.sys.Fs } {
+    let stat = stat_of(path) catch {
+        std.sys.IoError { kind, .. } => {
+            warn_if_denied(kind, path, mut warnings)
+            return false
+        }
+    }
+    stat.kind is .File
+}
+
+priv fn warn_if_denied(kind: std.sys.IoKind, path: str, mut warnings: Vec<str>) {
+    if kind is .Denied { warnings.push("Permission denied reading Chromium profile data at $path.") }
+}
+
+/// Names the profile after its directory, looking past a `Network` directory.
+priv fn database_at(path: str) -> ProfileDatabase {
+    let directory = (try std.path.parent(path)).ok() ?? ""
+    if file_name(path) == .Some("Cookies") && file_name(directory) == .Some("Network") {
+        directory = (try std.path.parent(directory)).ok() ?? ""
+    }
+    ProfileDatabase { path: path.clone(), profile: file_name(directory) }
+}
