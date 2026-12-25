@@ -140,9 +140,9 @@ These upstream changes are missing there as well: `9ac8a8d`, `1eb490e`, `d3777bb
 
 ## Found in Blood 0.0.19
 
-The port was written with 0.0.19 and now uses 0.0.22. Unless it says so, a point was not checked again.
+The port was written with 0.0.19 and now uses 0.0.23. Unless it says so, a point was not checked again.
 
-- `std.crypto` has no PBKDF2 and no AES-CBC, also in 0.0.22. Both are in `crypto.blood`. AES there uses table lookups and is not constant-time. That is fine for local files, but use `std` once it has them.
+- `std.crypto` has no AES-CBC, also in 0.0.23. It is in `crypto.blood`, which uses table lookups and is not constant-time. That is fine for local files, but use `std` once it has it.
 - `bsqlite` refuses `query("PRAGMA user_version")` and `pragma_table_info`. The version is read with `prepare` and `step`, and missing columns are found in the result of `SELECT *`.
 - `cli` takes the next word as an option's value even when it is a flag, so `--profile --debug` would name a profile `--debug`. `main.blood` refuses that before parsing.
 - `blood test FILE` is slow when many tests reach a function that does not compile. With `fails { lz4.Error }` taken off `packed_json` in `stub_tests.blood`, `firefox/recovery_tests.blood` took 2:45 minutes and 314 CPU seconds to say so, all of it at the end. It takes 53 seconds when it compiles. `blood check FILE --all-errors` names the fault in 7 seconds, so run that first.

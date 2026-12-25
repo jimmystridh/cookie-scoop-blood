@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/jimmystridh/cookie-scoop-blood/actions/workflows/ci.yml/badge.svg)](https://github.com/jimmystridh/cookie-scoop-blood/actions/workflows/ci.yml)
 
-A port of [cookie-scoop](https://github.com/jimmystridh/cookie-scoop) to [Blood](https://github.com/anomalyco/blood) 0.0.22: a library and a CLI that read your own browser cookies for local tooling.
+A port of [cookie-scoop](https://github.com/jimmystridh/cookie-scoop) to [Blood](https://github.com/anomalyco/blood) 0.0.23: a library and a CLI that read your own browser cookies for local tooling.
 
 It reads Chrome, Edge, Firefox and Safari, and 24 more Chromium browsers and channels such as Brave, Arc and Vivaldi. It follows [sweet-cookie](https://github.com/steipete/sweet-cookie) 0.6.0 and [SweetCookieKit](https://github.com/steipete/SweetCookieKit) 0.6.3, the projects behind the Rust crate. [UPSTREAM.md](UPSTREAM.md) says what was ported.
 
@@ -21,13 +21,13 @@ macOS may ask for permission the first time a Chromium browser is read, because 
 
 ## As a library
 
-Use Blood 0.0.22 and Clang 16 or newer. Add the package to your app's `package.blood`:
+Use Blood 0.0.23 and Clang 16 or newer. Add the package to your app's `package.blood`:
 
 ```blood
 Package {
     name: "example"
     entry: "example.main"
-    toolchain: "0.0.22"
+    toolchain: "0.0.23"
     deps: [
         Dep { name: "cookie_scoop", source: .Git { url: "https://github.com/jimmystridh/cookie-scoop-blood.git", branch: "main" }, caps: [.Clock, .Env, .Fs, .Process, .Stdio] }
     ]
