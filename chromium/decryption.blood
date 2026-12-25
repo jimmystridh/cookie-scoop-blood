@@ -44,9 +44,8 @@ priv fn seal_version(sealed: [u8]) -> Option<SealVersion> {
 
 priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
 
-priv fn cookie_key(password: str, salt: str, iterations: u32) -> Vec<u8> {
-    pbkdf2_hmac_sha1(password, salt, iterations, KEY_LEN)
-}
+/// An empty key, which opens nothing, stands for parameters that no browser uses.
+priv fn cookie_key(password: str, salt: str, iterations: u32) -> Vec<u8> { std.crypto.pbkdf2_hmac_sha1(password, salt, iterations, KEY_LEN) ?? [] }
 
 /// Decrypts with the first key that fits. `bound_host` is the row's exact host when the database is
 /// new enough to bind values to it.

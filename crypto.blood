@@ -1,9 +1,8 @@
-/// The two primitives of Chromium's cookie encryption that `std.crypto` 0.0.22 does not offer:
-/// PBKDF2-HMAC-SHA1 (RFC 8018) and AES-128-CBC decryption (FIPS 197, SP 800-38A) with strict
-/// PKCS#7 padding. They read files the user already owns. They are not constant-time.
+/// The part of Chromium's cookie encryption that `std.crypto` 0.0.23 does not offer: AES-128-CBC
+/// decryption (FIPS 197, SP 800-38A) with strict PKCS#7 padding. It reads files the user already
+/// owns. It is not constant-time.
 namespace cookie_scoop
 
-priv const SHA1_LEN: u64 = 20
 priv const AES_BLOCK_LEN: u64 = 16
 priv const AES128_KEY_LEN: u64 = 16
 priv const AES128_ROUNDS: u64 = 10
@@ -11,26 +10,6 @@ priv const AES128_SCHEDULE_LEN: u64 = 176
 
 @derive(Copy, Eq)
 priv struct BadCiphertext {}
-
-/// The first `len` bytes PBKDF2-HMAC-SHA1 derives.
-priv fn pbkdf2_hmac_sha1(password: [u8], salt: [u8], iterations: u32, len: u64) -> Vec<u8> {
-    let derived: Vec<u8> = Vec.with_capacity(len + SHA1_LEN)
-    let block: u32 = 1
-    while derived.len() < len {
-        let seed = std.slice.to_vec(salt)
-        seed.push_u32_be(block)
-        let round = std.crypto.hmac_sha1(password, seed)
-        let mixed = round
-        for _ in 1..iterations {
-            round = std.crypto.hmac_sha1(password, round)
-            for i in 0..SHA1_LEN { mixed[i] = mixed[i] ^ round[i] }
-        }
-        derived.push_bytes(mixed)
-        block += 1
-    }
-    derived.truncate(len)
-    derived
-}
 
 /// Decrypts AES-128-CBC and removes its PKCS#7 padding.
 priv fn open_aes128_cbc(key: [u8], iv: [u8], sealed: [u8]) -> Vec<u8> fails { BadCiphertext } {

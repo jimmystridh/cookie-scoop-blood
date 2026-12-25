@@ -6,15 +6,14 @@ priv fn unhex(text: str) -> Vec<u8> {
     bytes
 }
 
-// RFC 6070. Its fourth case takes 16,777,216 iterations and is left out for time.
-test "pbkdf2-hmac-sha1 gives the rfc 6070 keys" {
-    let password = "password"
-    assert pbkdf2_hmac_sha1(password, "salt", 1, 20) == unhex("0c60c80f961f0e71f3a9b524af6012062fe037a6")
-    assert pbkdf2_hmac_sha1(password, "salt", 2, 20) == unhex("ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957")
-    assert pbkdf2_hmac_sha1(password, "salt", 4096, 20) == unhex("4b007901b765489abead49d926f721d065a429c1")
-    assert pbkdf2_hmac_sha1("passwordPASSWORDpassword", "saltSALTsaltSALTsaltSALTsaltSALTsalt", 4096, 25) ==
-        unhex("3d2eec4fe41c849b80c8d83662c0e44a8b291a964cf2f07038")
-    assert pbkdf2_hmac_sha1(b"pass\x00word", b"sa\x00lt", 4096, 16) == unhex("56fa6aa75548099dcc37d7f03425e0c3")
+// RFC 6070, of which a cookie key takes the first 16 bytes. The case with 16,777,216 iterations is
+// left out for time.
+test "cookie keys are the rfc 6070 keys" {
+    assert cookie_key("password", "salt", 1) == unhex("0c60c80f961f0e71f3a9b524af601206")
+    assert cookie_key("password", "salt", 2) == unhex("ea6c014dc72d6f8ccd1ed92ace1d41f0")
+    assert cookie_key("password", "salt", 4096) == unhex("4b007901b765489abead49d926f721d0")
+    assert cookie_key("passwordPASSWORDpassword", "saltSALTsaltSALTsaltSALTsaltSALTsalt", 4096) == unhex("3d2eec4fe41c849b80c8d83662c0e44a")
+    assert cookie_key("pass\x00word", "sa\x00lt", 4096) == unhex("56fa6aa75548099dcc37d7f03425e0c3")
 }
 
 // SP 800-38A, section F.2.2.
