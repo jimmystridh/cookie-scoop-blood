@@ -217,8 +217,8 @@ test "finds the stores of every Safari profile, and says which one a cookie is f
         let every = get_cookies([SAFARI_URL], safari_at(.All))?.cookies
         assert values_of(every) == ["legacy", "default", "one", "two"]
         assert profiles_of(every) == ["Legacy", "Default", "Profile 1", "Profile 2"]
-        let store = (every[3].source ?? Source { browser: .Chrome }).store_id
-        assert store == .Some("/Users/me/Library/WebKit/WebsiteDataStore/Profile 2/WebsiteData/Cookies/Cookies.binarycookies")
+        let source = every[3].source.clone() ?? Source { browser: .Chrome }
+        assert source.store_id == .Some("/Users/me/Library/WebKit/WebsiteDataStore/Profile 2/WebsiteData/Cookies/Cookies.binarycookies")
         assert values_of(get_cookies([SAFARI_URL], safari_at(.Selected(["profile 2"])))?.cookies) == ["two"]
         assert values_of(get_cookies([SAFARI_URL], safari_at(.Selected(["Profile 1", "Profile 2", "Profile 1"])))?.cookies) == ["one", "two"]
     }

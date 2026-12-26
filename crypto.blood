@@ -1,4 +1,4 @@
-/// The part of Chromium's cookie encryption that `std.crypto` 0.0.23 does not offer: AES-128-CBC
+/// The part of Chromium's cookie encryption that `std.crypto` 0.0.24 does not offer: AES-128-CBC
 /// decryption (FIPS 197, SP 800-38A) with strict PKCS#7 padding. It reads files the user already
 /// owns. It is not constant-time.
 namespace cookie_scoop
