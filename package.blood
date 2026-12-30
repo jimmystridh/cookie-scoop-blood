@@ -3,6 +3,6 @@ Package {
     name: "cookie_scoop"
     version: "0.2.0"
     entry: "cookie_scoop.main"
-    deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }, Dep { name: "lz4", source: .Blood }]
-    toolchain: "0.0.26"
+    deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }, Dep { name: "lz4", source: .Blood }]
+    toolchain: "0.0.27"
 }
